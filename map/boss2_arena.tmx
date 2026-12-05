@@ -54,6 +54,11 @@
  </layer>
  <imagelayer id="2" name="圖像圖層 1"/>
  <objectgroup id="3" name="Collisions">
+  <properties>
+   <property name="spawn_x" type="int" value="7245"/>
+   <property name="spawn_y" type="int" value="578"/>
+   <property name="target" value="main_world.tmx"/>
+  </properties>
   <object id="2" x="0" y="592" width="1392" height="176"/>
   <object id="3" x="0" y="-16" width="16" height="800"/>
   <object id="4" x="1360" y="-32" width="16" height="832"/>

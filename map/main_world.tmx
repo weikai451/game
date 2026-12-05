@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<map version="1.10" tiledversion="1.12.2" orientation="orthogonal" renderorder="right-down" width="600" height="50" tilewidth="16" tileheight="16" infinite="0" nextlayerid="38" nextobjectid="68">
+<map version="1.10" tiledversion="1.12.2" orientation="orthogonal" renderorder="right-down" width="600" height="50" tilewidth="16" tileheight="16" infinite="0" nextlayerid="40" nextobjectid="69">
  <imagelayer id="23" name="圖像圖層 4" offsetx="-48" offsety="0">
   <image source="../Background/Gemini_Generated_Image_8oir3f8oir3f8oir.jpg" width="1680" height="713"/>
  </imagelayer>
@@ -15,13 +15,19 @@
  <imagelayer id="37" name="圖像圖層 4" offsetx="5648" offsety="0">
   <image source="../Background/Gemini_Generated_Image_8oir3f8oir3f8oir.jpg" width="1680" height="713"/>
  </imagelayer>
+ <imagelayer id="38" name="圖像圖層 4" offsetx="7072" offsety="0">
+  <image source="../Background/Gemini_Generated_Image_8oir3f8oir3f8oir.jpg" width="1680" height="713"/>
+ </imagelayer>
+ <imagelayer id="39" name="圖像圖層 4" offsetx="8496" offsety="0">
+  <image source="../Background/Gemini_Generated_Image_8oir3f8oir3f8oir.jpg" width="1680" height="713"/>
+ </imagelayer>
  <imagelayer id="35" name="圖像圖層 5" offsetx="4288" offsety="512">
   <image source="../Background/Gemini_Generated_Image_tch3qgtch3qgtch3.png" width="270" height="195"/>
  </imagelayer>
  <objectgroup id="3" name="Collisions">
   <object id="1" x="-32" y="0" width="48" height="800"/>
-  <object id="2" x="7312" y="0" width="64" height="800"/>
-  <object id="12" x="-80" y="624" width="8992" height="176"/>
+  <object id="2" x="9536" y="16" width="64" height="800"/>
+  <object id="12" x="-80" y="624" width="9680" height="176"/>
   <object id="9" x="672" y="544" width="160" height="16">
    <properties>
     <property name="one_way" type="bool" value="true"/>
@@ -77,6 +83,11 @@
     <property name="spawn_x" type="int" value="280"/>
     <property name="spawn_y" type="int" value="656"/>
     <property name="target" value="boss2_arena.tmx"/>
+   </properties>
+  </object>
+  <object id="68" x="4320" y="496" width="224" height="16">
+   <properties>
+    <property name="one_way" type="bool" value="true"/>
    </properties>
   </object>
  </objectgroup>
