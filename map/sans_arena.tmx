@@ -27,9 +27,9 @@
   </object>
   <object id="7" x="1328" y="656" width="96" height="128">
    <properties>
-    <property name="spawn_x" type="int" value="280"/>
-    <property name="spawn_y" type="int" value="656"/>
-    <property name="target" value="boss1_arena.tmx"/>
+    <property name="spawn_x" type="int" value="3300"/>
+    <property name="spawn_y" type="int" value="624"/>
+    <property name="target" value="main_world.tmx"/>
    </properties>
   </object>
  </objectgroup>

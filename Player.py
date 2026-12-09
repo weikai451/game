@@ -84,6 +84,7 @@ class Player(pygame.sprite.Sprite):
         # Elden Ring–style Crimson Tears Healing Flask (R key, 3 charges, +20% max HP, standing lock)
         self.max_flasks = 3
         self.flasks = 3
+        self.coins = 0  # 金幣：死亡重生不清除，開新遊戲才歸零
         self.is_drinking = False
         self.drink_timer = 0.0
         self.drink_duration = 0.88

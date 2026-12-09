@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<map version="1.10" tiledversion="1.12.2" orientation="orthogonal" renderorder="right-down" width="600" height="50" tilewidth="16" tileheight="16" infinite="0" nextlayerid="40" nextobjectid="69">
+<map version="1.10" tiledversion="1.12.2" orientation="orthogonal" renderorder="right-down" width="600" height="50" tilewidth="16" tileheight="16" infinite="0" nextlayerid="41" nextobjectid="71">
  <imagelayer id="23" name="圖像圖層 4" offsetx="-48" offsety="0">
   <image source="../Background/Gemini_Generated_Image_8oir3f8oir3f8oir.jpg" width="1680" height="713"/>
  </imagelayer>
@@ -110,6 +110,20 @@
   <object id="67" x="5920" y="528" width="56" height="96">
    <properties>
     <property name="order" type="int" value="5"/>
+   </properties>
+  </object>
+ </objectgroup>
+ <objectgroup id="40" name="npcs">
+  <object id="69" name="Old Knight" x="50" y="560" width="40" height="64">
+   <properties>
+    <property name="dialogue" value="* Ah, a new face. The outpost ahead is crawling with slimes.|* Hold S and attack in mid-air to bounce off their heads.|* Rest at every shrine you find. You will thank me later."/>
+    <property name="type" value="talk"/>
+   </properties>
+  </object>
+  <object id="70" name="Merchant" x="3860" y="560" width="40" height="64">
+   <properties>
+    <property name="dialogue" value="* Heh heh... survived the skeleton, did you?|* Coins for supplies, traveler. Take a look."/>
+    <property name="type" value="shop"/>
    </properties>
   </object>
  </objectgroup>

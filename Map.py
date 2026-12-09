@@ -80,6 +80,7 @@ class GameMap:
         self.polygons = []
         self.polygon_bboxes = []
         self.portals = []
+        self.npcs_data = []
 
         self.collision_system = CollisionSystem(self)
         self.show_collision_debug = True
@@ -92,6 +93,11 @@ class GameMap:
             layer_name = (getattr(layer, "name", "") or "").strip().lower()
             if layer_name == "collisions":
                 collision_layer = layer
+            elif layer_name == "npcs":
+                for obj in layer:
+                    npc_data = self._extract_npc_data(obj)
+                    if npc_data is not None:
+                        self.npcs_data.append(npc_data)
             elif layer_name != "checkpoints":
                 for obj in layer:
                     portal_data = self._extract_portal_data(obj)
@@ -164,6 +170,44 @@ class GameMap:
                         self.collisions.append(rect)
 
     @staticmethod
+    def _extract_npc_data(obj):
+        """
+        Parse a Tiled object on the 'npcs' layer:
+        - name: object name
+        - dialogue: lines separated by '|'
+        - sprite / portrait: optional image paths
+        - type: 'talk' (default) or 'shop'
+        Point objects (no size) become a 40x64 NPC standing on that point.
+        """
+        props = getattr(obj, "properties", {}) or {}
+        name = (getattr(obj, "name", None) or props.get("name") or "NPC").strip()
+        raw_dialogue = str(props.get("dialogue", "") or "")
+        lines = [ln.strip() for ln in raw_dialogue.split("|") if ln.strip()]
+        if not lines:
+            print(f"[Map System] WARNING: NPC '{name}' has no 'dialogue' property.")
+            lines = ["..."]
+
+        w = round(getattr(obj, "width", 0) or 0)
+        h = round(getattr(obj, "height", 0) or 0)
+        if w <= 0 or h <= 0:
+            rect = pygame.Rect(0, 0, 40, 64)
+            rect.midbottom = (round(obj.x), round(obj.y))
+        else:
+            rect = pygame.Rect(round(obj.x), round(obj.y), w, h)
+
+        npc_type = str(
+            props.get("type") or getattr(obj, "type", None) or "talk"
+        ).strip().lower()
+        return {
+            "name": name,
+            "rect": rect,
+            "lines": lines,
+            "sprite": props.get("sprite") or None,
+            "portrait": props.get("portrait") or None,
+            "type": npc_type if npc_type in ("talk", "shop") else "talk",
+        }
+
+    @staticmethod
     def _extract_portal_data(obj):
         """Parse a Tiled object into portal metadata if it defines a target map."""
         props = getattr(obj, "properties", {}) or {}
@@ -181,9 +225,17 @@ class GameMap:
         raw_sy = props.get("spawn_y")
         if raw_sy is None:
             raw_sy = props.get("spawn y")
-        spawn_x = 100 if raw_sx is None else raw_sx
-        spawn_y = 100 if raw_sy is None else raw_sy
         obj_name = getattr(obj, "name", None) or props.get("name") or ""
+        # 沒設 spawn_x / spawn_y 時：x 用目標地圖預設出生點 140，
+        # y 留 None，由 Game.handle_map_switch 以 get_floor_y_at(x) 取地面高度。
+        if raw_sx is None or raw_sy is None:
+            print(
+                f"[Map System] WARNING: portal '{obj_name or getattr(obj, 'id', '?')}' -> "
+                f"{target_map} is missing spawn_x/spawn_y; using default "
+                f"(x=140, y=floor). Please add these properties in Tiled."
+            )
+        spawn_x = 140.0 if raw_sx is None else float(raw_sx)
+        spawn_y = None if raw_sy is None else float(raw_sy)
         return {
             "id": getattr(obj, "id", None),
             "name": str(obj_name).strip(),
@@ -194,8 +246,8 @@ class GameMap:
                 round(obj.height),
             ),
             "target_map": str(target_map),
-            "spawn_x": float(spawn_x),
-            "spawn_y": float(spawn_y),
+            "spawn_x": spawn_x,
+            "spawn_y": spawn_y,
             "properties": props,
         }
 
@@ -281,10 +333,14 @@ class GameMap:
                     th = self.gold_floor_tile.get_height()
                     clip_prev = screen.get_clip()
                     screen.set_clip(sr.clip(screen.get_rect()))
-                    start_x = sr.left - (sr.left % tw)
-                    for ty in range(sr.top, sr.bottom, th):
-                        for tx in range(start_x, sr.right, tw):
-                            screen.blit(self.gold_floor_tile, (tx, ty))
+                    # 以「世界座標」對齊磚塊，鏡頭移動時花紋會跟著世界捲動；
+                    # 並且只畫螢幕看得到的範圍
+                    vis_left_world = max(sr.left, 0) + camera_x
+                    vis_right_world = min(sr.right, sw) + camera_x
+                    start_wx = col_rect.left + ((vis_left_world - col_rect.left) // tw) * tw
+                    for ty in range(sr.top, min(sr.bottom, sh), th):
+                        for wx in range(start_wx, vis_right_world, tw):
+                            screen.blit(self.gold_floor_tile, (wx - camera_x, ty))
                     screen.set_clip(clip_prev)
                     # Crisp warm-gold top trim & subtle pillar-base border
                     pygame.draw.line(screen, (250, 214, 122), (sr.left, sr.top), (sr.right, sr.top), 2)
