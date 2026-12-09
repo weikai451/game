@@ -1,0 +1,64 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<map version="1.10" tiledversion="1.12.2" orientation="orthogonal" renderorder="right-down" width="304" height="48" tilewidth="16" tileheight="16" infinite="0" nextlayerid="15" nextobjectid="60">
+ <imagelayer id="8" name="圖像圖層 1">
+  <image source="../Background/Gemini_Generated_Image_ft3jwwft3jwwft3j.jpg" width="1376" height="768"/>
+ </imagelayer>
+ <imagelayer id="9" name="圖像圖層 1" offsetx="1376" offsety="0">
+  <image source="../Background/Gemini_Generated_Image_ft3jwwft3jwwft3j.jpg" width="1376" height="768"/>
+ </imagelayer>
+ <imagelayer id="10" name="圖像圖層 1" offsetx="1376" offsety="0">
+  <image source="../Background/Gemini_Generated_Image_ft3jwwft3jwwft3j.jpg" width="1376" height="768"/>
+ </imagelayer>
+ <imagelayer id="11" name="圖像圖層 1" offsetx="2752" offsety="0">
+  <image source="../Background/Gemini_Generated_Image_ft3jwwft3jwwft3j.jpg" width="1376" height="768"/>
+ </imagelayer>
+ <imagelayer id="12" name="圖像圖層 1" offsetx="4128" offsety="0">
+  <image source="../Background/Gemini_Generated_Image_ft3jwwft3jwwft3j.jpg" width="1376" height="768"/>
+ </imagelayer>
+ <imagelayer id="13" name="圖像圖層 6" offsetx="-80" offsety="256">
+  <image source="../Background/Gemini_Generated_Image_o8878ho8878ho887 (1) (1).png" width="600" height="448"/>
+ </imagelayer>
+ <imagelayer id="14" name="圖像圖層 7" offsetx="4288" offsety="160">
+  <image source="../Background/Gemini_Generated_Image_o8878ho8878ho887 (1) (1) - 複製.png" width="600" height="448"/>
+ </imagelayer>
+ <objectgroup id="3" name="Collisions">
+  <object id="1" x="-32" y="0" width="48" height="768"/>
+  <object id="2" x="4816" y="0" width="64" height="768"/>
+  <object id="3" x="0" y="640" width="790" height="128"/>
+  <object id="4" x="220" y="592" width="120" height="48"/>
+  <object id="5" x="340" y="512" width="180" height="16">
+   <properties>
+    <property name="one_way" type="bool" value="true"/>
+   </properties>
+  </object>
+  <object id="6" x="790" y="728" width="220" height="40"/>
+  <object id="7" x="1010" y="640" width="750" height="128"/>
+  <object id="8" x="1760" y="728" width="360" height="40"/>
+  <object id="9" x="2120" y="544" width="2744" height="224"/>
+  <object id="10" x="2320" y="448" width="160" height="16">
+   <properties>
+    <property name="one_way" type="bool" value="true"/>
+   </properties>
+  </object>
+  <object id="12" x="2950" y="404" width="380" height="72"/>
+  <object id="11" x="3720" y="448" width="200" height="16">
+   <properties>
+    <property name="one_way" type="bool" value="true"/>
+   </properties>
+  </object>
+  <object id="16" x="4620" y="400" width="96" height="144">
+   <properties>
+    <property name="spawn_x" type="int" value="140"/>
+    <property name="spawn_y" type="int" value="640"/>
+    <property name="target" value="main_world.tmx"/>
+   </properties>
+  </object>
+ </objectgroup>
+ <objectgroup id="4" name="checkpoints">
+  <object id="20" x="4360" y="448" width="56" height="96">
+   <properties>
+    <property name="order" type="int" value="1"/>
+   </properties>
+  </object>
+ </objectgroup>
+</map>

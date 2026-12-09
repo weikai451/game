@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<map version="1.10" tiledversion="1.12.2" orientation="orthogonal" renderorder="right-down" width="200" height="50" tilewidth="16" tileheight="16" infinite="0" nextlayerid="6" nextobjectid="5">
+ <imagelayer id="3" name="圖像圖層 1">
+  <image source="../Background/Gemini_Generated_Image_l6l1hsl6l1hsl6l1.jpg" width="1376" height="768"/>
+ </imagelayer>
+ <imagelayer id="4" name="圖像圖層 1" offsetx="1344" offsety="0">
+  <image source="../Background/Gemini_Generated_Image_l6l1hsl6l1hsl6l1.jpg" width="1376" height="768"/>
+ </imagelayer>
+ <imagelayer id="5" name="圖像圖層 1" offsetx="2688" offsety="0">
+  <image source="../Background/Gemini_Generated_Image_l6l1hsl6l1hsl6l1.jpg" width="1376" height="768"/>
+ </imagelayer>
+ <objectgroup id="2" name="Collisions">
+  <object id="1" x="-64" y="-48" width="80" height="848"/>
+  <object id="2" x="0" y="576" width="3056" height="240"/>
+  <object id="3" x="2960" y="-16" width="32" height="816"/>
+  <object id="4" x="2848" y="432" width="96" height="144">
+   <properties>
+    <property name="spawn_x" type="int" value="5342"/>
+    <property name="spawn_y" type="int" value="593"/>
+    <property name="target" value="main_world.tmx"/>
+   </properties>
+  </object>
+ </objectgroup>
+</map>

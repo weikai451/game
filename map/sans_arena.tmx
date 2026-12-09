@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<map version="1.10" tiledversion="1.12.2" orientation="orthogonal" renderorder="right-down" width="104" height="58" tilewidth="16" tileheight="16" infinite="0" nextlayerid="6" nextobjectid="17">
+ <imagelayer id="4" name="圖像圖層 1" offsetx="64" offsety="208">
+  <image source="../Background/sans_bg.png" width="1280" height="720"/>
+ </imagelayer>
+ <imagelayer id="5" name="圖像圖層 1" offsetx="496" offsety="208">
+  <image source="../Background/sans_bg.png" width="1280" height="720"/>
+ </imagelayer>
+ <objectgroup id="2" name="Collisions">
+  <object id="1" x="64" y="0" width="48" height="928"/>
+  <object id="2" x="1552" y="0" width="48" height="928"/>
+  <object id="3" x="64" y="784" width="1536" height="144"/>
+  <object id="4" x="272" y="672" width="256" height="16">
+   <properties>
+    <property name="one_way" type="bool" value="true"/>
+   </properties>
+  </object>
+  <object id="5" x="688" y="576" width="288" height="16">
+   <properties>
+    <property name="one_way" type="bool" value="true"/>
+   </properties>
+  </object>
+  <object id="6" x="1136" y="672" width="256" height="16">
+   <properties>
+    <property name="one_way" type="bool" value="true"/>
+   </properties>
+  </object>
+  <object id="7" x="1328" y="656" width="96" height="128">
+   <properties>
+    <property name="spawn_x" type="int" value="3300"/>
+    <property name="spawn_y" type="int" value="624"/>
+    <property name="target" value="main_world.tmx"/>
+   </properties>
+  </object>
+ </objectgroup>
+</map>
