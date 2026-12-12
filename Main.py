@@ -37,11 +37,15 @@ from shop import Shop, apply_saved_upgrades
 from pickups import spawn_coin_burst, update_coins
 import Player
 from lighting import FlashlightOverlay
+from minimap import Minimap
 
 # Basement intro: player spawns this many px above the floor and drops in
 BASEMENT_DROP_HEIGHT = 160.0
 BASEMENT_LIGHT_OPEN_TIME = 0.8
 BASEMENT_INTRO_FAILSAFE = 3.0
+
+# Main world spawn (x, y): mid-air, player drops onto the floor below
+MAIN_WORLD_SPAWN = (100.0, 1887.0)
 from bosses import Sans, Vergil
 from enemies import Slimer
 from audio_manager import get_audio
@@ -246,6 +250,7 @@ class Game:
         self.game_map = None
         self.boss = None
         self.hud = None
+        self.minimap = Minimap()
         self.new_game(map_path=MAIN_WORLD_PATH, is_tutorial=False)
 
     def _disable_windows_ime(self):
@@ -742,14 +747,29 @@ class Game:
             cam_x = max(2110, cam_x)
         self.camera_x, self.camera_y = cam_x, cam_y
 
-    def spawn_boss_victory_checkpoint(self):
+    def spawn_boss_victory_checkpoint(self, play_vfx=True):
         """
-        Dynamically spawn an interactive Checkpoint ([E] Save & Heal) on safe ground
-        beside the Arena Exit Portal after defeating a Boss (Sans / Vergil).
+        Reveal this map's victory Checkpoint after defeating a Boss (Sans / Vergil).
+        Victory checkpoints are drawn in Tiled (checkpoints layer, bool property
+        `victory`) and stay hidden until now. Fallback: if the map has none, spawn
+        one dynamically beside the Arena Exit Portal and warn in the console.
         """
-        # Avoid spawning duplicate dynamic victory checkpoints
-        if any(getattr(cp, "is_boss_victory_cp", False) for cp in self.checkpoints):
+        victory_cps = [cp for cp in self.checkpoints if cp.is_boss_victory_cp]
+        if victory_cps:
+            for cp in victory_cps:
+                if cp.hidden:
+                    cp.hidden = False
+                    if play_vfx and self.vfx_group is not None:
+                        self.vfx_group.add(
+                            HealVFX(cp.spawn_pos[0], cp.spawn_pos[1], duration=0.95)
+                        )
+                    print(f"[Boss Victory] Revealed Tiled checkpoint {cp.name} at {cp.spawn_pos}")
             return
+
+        print(
+            f"[Boss Victory] WARNING: {self.map_name()} has no Tiled checkpoint with "
+            f"'victory' = true; spawning a fallback one. Please draw it in Tiled."
+        )
 
         # Anchor beside the first visible [E] portal (never a hidden 'hole_jump' warp)
         anchor = next(
@@ -771,12 +791,11 @@ class Game:
         cp_rect = pygame.Rect(0, 0, 56, 96)
         cp_rect.midbottom = (int(round(cp_x)), int(floor_y))
 
-        next_order = max((cp.order for cp in self.checkpoints), default=10) + 1
-        cp = Checkpoint(order=next_order, rect=cp_rect, name="Victory Checkpoint")
-        cp.is_boss_victory_cp = True
+        cp = Checkpoint(order=100, rect=cp_rect, name="Victory Checkpoint", is_victory=True)
+        cp.hidden = False
         self.checkpoints.append(cp)
 
-        if self.vfx_group is not None:
+        if play_vfx and self.vfx_group is not None:
             self.vfx_group.add(HealVFX(cp.spawn_pos[0], cp.spawn_pos[1], duration=0.95))
         print(f"[Boss Victory] Dynamic Checkpoint spawned at {cp.spawn_pos}")
 
@@ -796,6 +815,12 @@ class Game:
         self.checkpoints = load_checkpoints(
             self.resolve_map_path(self.current_map_path)
         )
+        # Main world: keep the victory checkpoint visible after reloads once Sans is beaten
+        # (Tiled ones only: self.triggers still belongs to the previous map here)
+        if self.is_main_world() and getattr(self, "boss_defeated", {}).get("sans", False):
+            for cp in self.checkpoints:
+                if cp.is_boss_victory_cp:
+                    cp.hidden = False
 
         if self.is_tutorial:
             self.boss = None
@@ -958,6 +983,8 @@ class Game:
         elif is_tutorial:
             spawn_x = 96.0
             spawn_y = float(self.get_floor_y_at(spawn_x, default=640))
+        elif self.map_name() == os.path.basename(MAIN_WORLD_PATH).lower():
+            spawn_x, spawn_y = MAIN_WORLD_SPAWN  # mid-air: player drops onto the floor below
         else:
             spawn_x = 140.0
             spawn_y = float(self.get_floor_y_at(spawn_x, default=640))
@@ -1038,8 +1065,9 @@ class Game:
                 except Exception as exc:
                     # Keep the current map; respawn at a safe spot on it instead
                     print(f"[Map System] Failed to load {target_resolved}: {exc}")
-                    if self.checkpoints:
-                        sx, sy = self.checkpoints[0].spawn_pos
+                    first_cp = self._first_visible_checkpoint()
+                    if first_cp is not None:
+                        sx, sy = first_cp.respawn_pos
                     else:
                         sx = 140.0
                         sy = float(self.get_floor_y_at(sx, default=640))
@@ -1187,7 +1215,7 @@ class Game:
             if cp.can_interact:
                 self.active_checkpoint = cp
                 self.respawn_map_path = self.current_map_path
-                self.respawn_position = cp.spawn_pos
+                self.respawn_position = cp.respawn_pos
                 cp.trigger_save()
 
                 self.player.full_heal()
@@ -1259,18 +1287,23 @@ class Game:
             if not was_in and trigger.can_interact and trigger.unlocked:
                 self.audio.play_sfx("prompt_pop")
 
+    def _first_visible_checkpoint(self):
+        """Lowest-order checkpoint that is not a still-hidden victory checkpoint."""
+        return next((cp for cp in self.checkpoints if not cp.hidden), None)
+
     def get_respawn_target(self):
         if self.active_checkpoint is not None:
-            return self.respawn_map_path, self.active_checkpoint.spawn_pos
-        if self.checkpoints:
+            return self.respawn_map_path, self.active_checkpoint.respawn_pos
+        first_cp = self._first_visible_checkpoint()
+        if first_cp is not None:
             # checkpoints belong to the CURRENT map, so respawn on the current map
-            return self.current_map_path, self.checkpoints[0].spawn_pos
+            return self.current_map_path, first_cp.respawn_pos
         return self.respawn_map_path, self.respawn_position
 
     def get_next_checkpoint(self):
         current = self.active_checkpoint.order if self.active_checkpoint else -(10**9)
         for cp in self.checkpoints:
-            if cp.order > current:
+            if cp.order > current and not cp.hidden:
                 return cp
         return self.active_checkpoint
 
@@ -1546,6 +1579,8 @@ class Game:
                     continue
 
                 if event.type == pygame.KEYDOWN:
+                    if event.key == pygame.K_m:
+                        self.minimap.toggle()
                     if event.key in (pygame.K_F1, pygame.K_TAB):
                         self.debug_mode = not self.debug_mode
                         self.player.god_mode = self.debug_mode
@@ -1844,17 +1879,18 @@ class Game:
                 self.screen_shake_intensity = 7.0
                 self.audio.play_sfx("portal_warp")
 
+                spawn_x, spawn_y = MAIN_WORLD_SPAWN
                 target_trigger = MapTrigger(
                     rect=(0, 0, 0, 0),
                     target_map=MAIN_WORLD_PATH,
-                    spawn_pos=(140.0, 640.0),
+                    spawn_pos=(spawn_x, spawn_y),
                 )
                 change_map(self, target_trigger, GameMap)
                 self.setup_map_state()
                 # Position player in mid-air inside the lingering arrival rift to drop onto the floor!
-                self.player.ground_y = float(self.get_floor_y_at(140.0, default=640))
-                self.player.pos_x = 140.0
-                self.player.pos_y = 395.0
+                self.player.ground_y = float(self.get_floor_y_at(spawn_x, default=640))
+                self.player.pos_x = spawn_x
+                self.player.pos_y = spawn_y
                 self.player.velocity_x = 0.0
                 self.player.velocity_y = 55.0
                 self.player.on_ground = False
@@ -1862,7 +1898,7 @@ class Game:
                 self.player.flip = False
                 self.player.sync_boxes()
                 self.vfx_group.add(
-                    DimensionalRiftVFX(140.0, 385.0, duration=1.15, mode="arrival")
+                    DimensionalRiftVFX(spawn_x, spawn_y - 10.0, duration=1.15, mode="arrival")
                 )
                 self.update_camera(raw_dt)
 
@@ -1932,6 +1968,7 @@ class Game:
         )
 
     def update(self, raw_dt):
+        self._last_dt = raw_dt  # used by draw() (flashlight flicker timing)
         # 1. Update transition animation (Iris Wipe / Respawn Fade)
         was_transitioning = self.transition.is_transitioning
         self.transition.update(raw_dt, on_map_switch=self.handle_map_switch)
@@ -2343,6 +2380,8 @@ class Game:
             # 7b. Basement flashlight darkness (world_surface only -> zoom applies; HUD stays bright)
             if self.is_basement() and not self.debug_mode:
                 for cp in self.checkpoints:
+                    if cp.hidden:
+                        continue
                     self.flashlight.add_light(
                         cp.rect.centerx - self.camera_x, cp.rect.centery - self.camera_y
                     )
@@ -2359,7 +2398,13 @@ class Game:
                             npc_rect.centerx - self.camera_x, npc_rect.centery - self.camera_y
                         )
                 self.flashlight.draw(
-                    self.world_surface, self.player, self.camera_x, self.camera_y
+                    self.world_surface,
+                    self.player,
+                    self.camera_x,
+                    self.camera_y,
+                    shake_dx,
+                    shake_dy,
+                    getattr(self, "_last_dt", 1 / 60),
                 )
 
             # 8. Floating combat feedback text above Player (Tutorial only to keep Boss combat clean!)
@@ -2430,6 +2475,12 @@ class Game:
             # ==================== Pass 3: Render Fixed Top-Layer HUD & UI onto self.screen ====================
             self.hud.draw_gameplay_hud(self.screen)
 
+            # Top-right minimap (HUD layer: not zoomed, not darkened); hidden in boss arenas & boss intro
+            if not self.is_boss_arena() and not self.is_boss_intro_active():
+                self.minimap.draw(
+                    self.screen, self.game_map, self.player, self.camera_x, self.camera_y
+                )
+
             if self.tutorial_manager is not None:
                 self.tutorial_manager.draw_hud_banner(self.screen, self.hud)
 
@@ -2437,7 +2488,8 @@ class Game:
                 fps_surf = self.hud.font_hud.render(
                     f"FPS {self.clock.get_fps():.0f}", False, (120, 255, 140)
                 )
-                self.screen.blit(fps_surf, (WIDTH - fps_surf.get_width() - 12, 8))
+                # Below the minimap (16 + 150 frame + map name label)
+                self.screen.blit(fps_surf, (WIDTH - fps_surf.get_width() - 16, 192))
                 # Top-left Boss Debug Status Panel (below Player HP & God Mode badge)
                 if self.boss is not None:
                     b_cls = self.boss.__class__.__name__
