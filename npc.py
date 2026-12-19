@@ -7,6 +7,104 @@ from VFX import draw_floating_prompt_box
 # Portrait box inside DialogueBox is ~108x108; keep NPC portraits within this size
 PORTRAIT_MAX_SIZE = (84, 84)
 
+# npc_id -> [(條件, 台詞)]，由上往下，第一個符合的就用；None = 其他情況
+# 條件裡的 f 是 Game.get_story_flags() 回傳的劇情進度
+NPC_DIALOGUE = {
+    "butler": [
+        (lambda f: f["throne_boss_defeated"], [
+            "* The castle is quiet at last. Thank you.",
+        ]),
+        (lambda f: f["has_throne_key"], [
+            "* That is the Throne Key! Hurry to the top floor.",
+            "* The elevator in the clock tower will save you time.",
+        ]),
+        (lambda f: f["has_flashlight"], [
+            "* You have been underground?",
+            "* The key should be at the very bottom. Follow the light.",
+        ]),
+        (lambda f: f["visited_f4"], [
+            "* The hallway is too dark, and the throne door is locked?",
+            "* The flashlight and the key are both underground.",
+            "* See the hole in the corner of this hall?",
+            "* The miners used to go down from there.",
+        ]),
+        (None, [
+            "* You are finally here.",
+            "* The king is trapped in the throne room on the top floor.",
+            "* But the throne door needs a key. Go upstairs and look around.",
+            "* Oh, and the hole in the corner of this hall... stay away from it.",
+        ]),
+    ],
+    "merchant": [
+        (lambda f: f["has_flashlight"], [
+            "* You climbed back out of that hole?",
+            "* Things down there are not cheap. Need supplies?",
+        ]),
+        (None, [
+            "* Did you bring enough coins?",
+            "* Potions and weapons are all here.",
+        ]),
+    ],
+    "librarian": [
+        (lambda f: f["opened_f2_chest"], [
+            "* You found that chest?",
+            "* There is also a secret room behind the big clock in the tower.",
+        ]),
+        (lambda f: f["elevator_on"], [
+            "* The elevator is moving again. Much faster from the hall.",
+        ]),
+        (None, [
+            "* The book says the Throne Key is hidden deep under the castle.",
+            "* I think there is something on the highest bookshelf.",
+        ]),
+    ],
+    "knight": [
+        (lambda f: f["has_throne_key"], [
+            "* ...You really got it.",
+            "* Go in. I will guard the door for you.",
+        ]),
+        (lambda f: f["has_flashlight"], [
+            "* You have a light? You can cross the hallway now.",
+            "* But the door still will not open.",
+        ]),
+        (None, [
+            "* Without the key, no one can enter the throne room.",
+            "* The hallway ahead is pitch black. Do not go without a light.",
+        ]),
+    ],
+    "miner": [
+        (lambda f: f["vergil_defeated"], [
+            "* The exit is open! Now I can go home too.",
+        ]),
+        (lambda f: f["reached_b3"], [
+            "* There is water further down. It will slow you down.",
+            "* Something big guards the key at the very bottom.",
+        ]),
+        (None, [
+            "* You fell down here too?",
+            "* Your flashlight points the way you face.",
+            "* Follow the glowing mushrooms and you will not get lost.",
+        ]),
+    ],
+    "basement_merchant": [
+        (None, [
+            "* A customer, this far down?",
+            "* Stock up before you go deeper.",
+        ]),
+    ],
+    "tutor": [
+        (None, [
+            "* Left Click to attack.",
+            "* Right Click to block the moment an enemy glows.",
+        ]),
+    ],
+}
+
+# 第二次以後對話、又落在「其他情況」時用的短句
+NPC_SHORT_LINES = {
+    "butler": ["* The throne is at the top. The key is underground."],
+}
+
 
 def _load_image(path):
     """Load an image with alpha; return None (never raise) when missing or broken."""
@@ -107,9 +205,11 @@ class NPC(pygame.sprite.Sprite):
         portrait_path=None,
         on_finish=None,
         npc_type="talk",
+        npc_id="",
     ):
         super().__init__()
         self.name = str(name or "???")
+        self.npc_id = (npc_id or "").strip().lower()
         self.rect = pygame.Rect(rect)
         self.lines = [str(l) for l in (lines or [])] or ["..."]
         self.on_finish = on_finish
@@ -118,6 +218,7 @@ class NPC(pygame.sprite.Sprite):
             self.npc_type = "talk"
 
         self.interaction_rect = self.rect.inflate(48, 24)
+        self.visible = True   # False = 不畫出來、也不能對話
         self.can_interact = False
         self.anim_timer = 0.0
         self.facing_right = True
@@ -137,7 +238,26 @@ class NPC(pygame.sprite.Sprite):
         portrait_src = _load_image(portrait_path) or self.image
         self.portrait = _fit(portrait_src, *PORTRAIT_MAX_SIZE)
 
+    def get_lines(self, flags):
+        """依劇情進度選台詞。"""
+        default = None
+        for condition, lines in NPC_DIALOGUE.get(self.npc_id, []):
+            if condition is None:
+                default = lines
+            elif condition(flags):
+                return lines              # 第一個符合的條件
+        # 以下是「其他情況」
+        talked = flags.get("talked", {}).get(self.npc_id or self.name, False)
+        if talked and self.npc_id in NPC_SHORT_LINES:
+            return NPC_SHORT_LINES[self.npc_id]
+        if self.lines != ["..."]:
+            return self.lines             # Tiled 的 dialogue
+        return default or self.lines      # 表裡的預設台詞，再沒有就是 "..."
+
     def update(self, raw_dt, player_rect):
+        if not self.visible:
+            self.can_interact = False
+            return
         self.anim_timer += raw_dt
         self.can_interact = self.interaction_rect.colliderect(player_rect)
         # Face the player when they come close
@@ -145,6 +265,8 @@ class NPC(pygame.sprite.Sprite):
             self.facing_right = player_rect.centerx >= self.rect.centerx
 
     def draw(self, screen, camera_x, camera_y, font, show_prompt=True):
+        if not self.visible:
+            return
         img = self.image if self.facing_right else self.image_flipped
         # Gentle 1px idle breathing bob
         bob = 1 if math.sin(self.anim_timer * 2.6) > 0.6 else 0
@@ -165,6 +287,8 @@ class NPC(pygame.sprite.Sprite):
             )
 
     def draw_debug(self, screen, camera_x, camera_y):
+        if not self.visible:
+            return
         pygame.draw.rect(screen, (255, 160, 60), self.rect.move(-camera_x, -camera_y), 2)
         pygame.draw.rect(
             screen, (255, 220, 120), self.interaction_rect.move(-camera_x, -camera_y), 1

@@ -15,19 +15,19 @@
  <imagelayer id="37" name="圖像圖層 4" offsetx="5648" offsety="1600">
   <image source="../Background/Gemini_Generated_Image_8oir3f8oir3f8oir.jpg" width="1680" height="713"/>
  </imagelayer>
- <imagelayer id="38" name="圖像圖層 4" offsetx="-80" offsety="800">
+ <imagelayer id="38" name="圖像圖層 4" offsetx="-80" offsety="896">
   <image source="../Background/Gemini_Generated_Image_8oir3f8oir3f8oir.jpg" width="1680" height="713"/>
  </imagelayer>
- <imagelayer id="39" name="圖像圖層 4" offsetx="1344" offsety="800">
+ <imagelayer id="39" name="圖像圖層 4" offsetx="1344" offsety="896">
   <image source="../Background/Gemini_Generated_Image_8oir3f8oir3f8oir.jpg" width="1680" height="713"/>
  </imagelayer>
- <imagelayer id="41" name="圖像圖層 4" offsetx="2768" offsety="800">
+ <imagelayer id="41" name="圖像圖層 4" offsetx="2784" offsety="896">
   <image source="../Background/Gemini_Generated_Image_8oir3f8oir3f8oir.jpg" width="1680" height="713"/>
  </imagelayer>
- <imagelayer id="42" name="圖像圖層 4" offsetx="4192" offsety="800">
+ <imagelayer id="42" name="圖像圖層 4" offsetx="4208" offsety="896">
   <image source="../Background/Gemini_Generated_Image_8oir3f8oir3f8oir.jpg" width="1680" height="713"/>
  </imagelayer>
- <imagelayer id="43" name="圖像圖層 4" offsetx="5632" offsety="800">
+ <imagelayer id="43" name="圖像圖層 4" offsetx="5648" offsety="896">
   <image source="../Background/Gemini_Generated_Image_8oir3f8oir3f8oir.jpg" width="1680" height="713"/>
  </imagelayer>
  <imagelayer id="35" name="圖像圖層 5" offsetx="4288" offsety="2112">
@@ -91,7 +91,7 @@
     <property name="one_way" type="bool" value="true"/>
    </properties>
   </object>
-  <object id="74" x="-64" y="1440" width="5632" height="176"/>
+  <object id="74" x="-64" y="1520" width="5632" height="96"/>
   <object id="75" x="6352" y="0" width="48" height="2400"/>
   <object id="76" x="5872" y="2144" width="224" height="16">
    <properties>
@@ -123,12 +123,12 @@
     <property name="one_way" type="bool" value="true"/>
    </properties>
   </object>
-  <object id="82" x="5808" y="1584" width="224" height="16">
+  <object id="82" x="5872" y="1616" width="224" height="16">
    <properties>
     <property name="one_way" type="bool" value="true"/>
    </properties>
   </object>
-  <object id="83" x="5584" y="1504" width="224" height="16">
+  <object id="83" x="5568" y="1520" width="224" height="16">
    <properties>
     <property name="one_way" type="bool" value="true"/>
    </properties>
@@ -166,6 +166,7 @@
   <object id="70" name="Merchant" x="3860" y="2160" width="40" height="64">
    <properties>
     <property name="dialogue" value="* Heh heh... survived the skeleton, did you?|* Coins for supplies, traveler. Take a look."/>
+    <property name="npc_id" value="merchant"/>
     <property name="type" value="shop"/>
    </properties>
   </object>

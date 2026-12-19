@@ -18,7 +18,7 @@ from Settings import (
     get_pixel_font,
 )
 from Game_state import State
-from Map import GameMap
+from Map import GameMap, map_warn
 from hud import HUD
 from transition_system import (
     MapTrigger,
@@ -32,9 +32,10 @@ from checkpoint import load_checkpoints, Checkpoint
 from menu import Menu, MainMenu
 from tutorial_system import GuidedTutorialManager
 from dialogue_system import DialogueBox
-from npc import NPC
+from npc import NPC, NPC_DIALOGUE
 from shop import Shop, apply_saved_upgrades
 from pickups import spawn_coin_burst, update_coins
+from world_objects import Chest, Zone
 import Player
 from lighting import FlashlightOverlay
 from minimap import Minimap
@@ -75,8 +76,24 @@ GAME_END_DELAY = 2.0
 # Optional custom triggers per map
 MAP_TRIGGERS = {}
 
-# Slime Outpost right edge: only regular enemies spawned west of this count toward outpost_cleared
-OUTPOST_MAX_X = 1960.0
+
+# 地圖檔名關鍵字 -> [(npc_id, 顯示名字, type, 預設 x)]；x=None 表示不自動放
+# 缺少 NPC 的警告在 Map.py 的 EXPECTED_NPC_IDS，增減 NPC 時兩邊要一起改
+DEFAULT_NPCS = {
+    "main_world": [
+        ("butler", "Butler", "talk", 260),
+        ("merchant", "Merchant", "shop", 420),
+        ("librarian", "Librarian", "talk", None),
+        ("knight", "Knight", "talk", None),
+    ],
+    "basement": [
+        ("miner", "Miner", "talk", 360),
+        ("basement_merchant", "Merchant", "shop", 620),
+    ],
+}
+
+
+ZONE_MSG_TIME = 2.0   # 門、開關的提示文字顯示幾秒
 
 
 class Game:
@@ -228,6 +245,13 @@ class Game:
         self.rift_blackout_alpha = 0
         self.dialogue_box = DialogueBox()
         self.npcs = []
+        self.chests = []
+        self.opened_chests = set()   # 開過的 chest_id，死亡重生不清除，開新遊戲才清除
+        self._chest_owner = {}       # chest_id -> 地圖檔名，用來檢查重複
+        self.zones = []
+        self.opened_doors = set()    # 打開過的門，死亡重生不清除，開新遊戲才清除
+        self.zone_msg = ""           # 畫面上方的提示文字（門鎖住、開關啟動）
+        self.zone_msg_timer = 0.0
         # Shop purchase counts per item id (kept across death respawns, cleared on new game)
         self.shop_purchases = {}
         self.shop = Shop()
@@ -241,6 +265,8 @@ class Game:
         self.sans_encounter_started = False
         self.saved_cleared_enemies = {}
         self.boss_defeated = {"sans": False, "vergil": False}
+        self.flags = self._default_flags()
+        self.talked = {}   # 跟哪些 NPC 說過話
         self.cleared_stages = {}
         self.level_cleared = False
         self.stage_cleared = False
@@ -290,10 +316,10 @@ class Game:
                 return p
         return map_filename
 
-    def load_map(self, map_path: str) -> GameMap:
+    def load_map(self, map_path: str, allow_placeholder=False) -> GameMap:
         resolved = self.resolve_map_path(map_path)
         print(f"[Map System] Loading map: {resolved}")
-        return GameMap(resolved)
+        return GameMap(resolved, allow_placeholder=allow_placeholder)
 
     def map_name(self):
         return os.path.basename(self.current_map_path).lower()
@@ -446,6 +472,7 @@ class Game:
         Convert Tiled portals into MapTrigger objects:
         - 'hole' in main_world.tmx: hidden jump-triggered warp to basement.tmx (always open, no image)
         - All other portals: interactive '[E] Enter Portal' triggers locked until stage enemies/boss are cleared
+        - Portals with require_boss (sans / vergil): locked until that boss is defeated
         """
         triggers = list(MAP_TRIGGERS.get(self.map_name(), []))
         if not self.game_map or not getattr(self.game_map, "portals", None):
@@ -478,6 +505,10 @@ class Game:
                 hidden = False
                 display_name = portal.get("name") or "Portal"
 
+            require_boss = portal.get("require_boss") or ""
+            if require_boss:
+                unlocked = bool(self.boss_defeated.get(require_boss, False))
+
             triggers.append(
                 MapTrigger(
                     rect=p_rect,
@@ -488,9 +519,16 @@ class Game:
                     unlocked=unlocked,
                     trigger_mode=trigger_mode,
                     hidden=hidden,
+                    require_boss=require_boss,
                 )
             )
         return triggers
+
+    def _portal_boss_pending(self, trigger):
+        """True when this portal needs a boss (require_boss) that is not defeated yet."""
+        return bool(trigger.require_boss) and not self.boss_defeated.get(
+            trigger.require_boss, False
+        )
 
     def _rebuild_sprite_groups(self):
         """
@@ -525,40 +563,75 @@ class Game:
 
     def _get_regular_enemy_spawn_specs(self):
         """
-        Return regular enemy (Slimer) spawn specs for the current map:
+        Return regular enemy spawn specs (list of dicts) for the current map.
+        Maps with a Tiled 'enemies' layer use it; otherwise the hard-coded main_world spawns:
         - Main World Practice Zone 1 (before Checkpoint 1 & Sans): 2 Slimers spaced 170px apart
           below the y=560 / y=496 one-way platforms for 2x Pogo bounce practice.
         - Main World Practice Zone 2 (between Checkpoint 2 & Level 2 Vergil Portal): 2 Slimers
           spaced 155px apart below the y=584 / y=488 one-way shortcut platforms.
         """
+        map_key = self.map_name()
+        enemies_data = getattr(self.game_map, "enemies_data", None)
+        if enemies_data:
+            specs = []
+            for data in enemies_data:
+                if data["enemy"] != "slimer":
+                    map_warn(
+                        self.current_map_path,
+                        f"圖層 enemies 的小怪（物件 id={data['id']}）的 enemy='{data['enemy']}' 不認得。"
+                        f"請改成 enemy=slimer（string）。目前用 slimer。",
+                    )
+                specs.append(
+                    {
+                        "spawn_id": f"{map_key}:enemy_{data['id']}",
+                        "cls": Slimer,
+                        "x": data["x"],
+                        "y": data["y"],
+                        "patrol_range": data["patrol_range"],
+                        "is_outpost": data["is_outpost"],
+                        "snap_to_floor": False,  # Tiled 的點就是腳底，可以放在平台或樓上
+                    }
+                )
+            return specs
+
         if self.is_main_world():
             # 4 Slimers positioned in the Slime Outpost (west of the x=1960 Barrier Gate)
-            return [
+            hard_coded = [
                 (Slimer, 560.0, 640.0, 90.0),
                 (Slimer, 730.0, 640.0, 90.0),
                 (Slimer, 1460.0, 640.0, 85.0),
                 (Slimer, 1660.0, 640.0, 85.0),
                 # Coin-dropping Slimers east of the Judgement Hall (outside the Outpost).
-                # Keep appended AFTER the outpost ones so saved 'slimer_{idx}' ids stay valid.
+                # Keep appended AFTER the outpost ones: the first 4 are the outpost (is_outpost).
                 (Slimer, 4800.0, 640.0, 90.0),
                 (Slimer, 5400.0, 640.0, 90.0),
                 (Slimer, 6500.0, 640.0, 90.0),
                 (Slimer, 7750.0, 640.0, 90.0),
             ]
+            return [
+                {
+                    "spawn_id": f"{map_key}:slimer_{idx}",
+                    "cls": cls,
+                    "x": x,
+                    "y": y,
+                    "patrol_range": patrol_range,
+                    "is_outpost": idx < 4,
+                    "snap_to_floor": True,
+                }
+                for idx, (cls, x, y, patrol_range) in enumerate(hard_coded)
+            ]
         return []
 
     def _outpost_spawn_count(self):
-        """Number of regular enemy spawns inside the Slime Outpost (x < OUTPOST_MAX_X)."""
-        return sum(
-            1 for spec in self._get_regular_enemy_spawn_specs() if spec[1] < OUTPOST_MAX_X
-        )
+        """Number of regular enemy spawns marked is_outpost."""
+        return sum(1 for spec in self._get_regular_enemy_spawn_specs() if spec["is_outpost"])
 
     def _outpost_alive_count(self):
         """Regular enemies still alive that belong to the Slime Outpost."""
         return sum(
             1
             for m in self.regular_enemies
-            if m.alive() and getattr(m, "spawn_x", 0.0) < OUTPOST_MAX_X
+            if m.alive() and getattr(m, "is_outpost", False)
         )
 
     def _drop_coins_from_dead_mobs(self):
@@ -601,22 +674,23 @@ class Game:
             mob.kill()
         self.regular_enemies.empty()
 
-        map_key = self.map_name()
-        cleared_ids = self.saved_cleared_enemies.get(map_key, set())
+        cleared_ids = self.saved_cleared_enemies.get(self.map_name(), set())
         self.regular_enemy_spawns = self._get_regular_enemy_spawn_specs()
-        for idx, (enemy_cls, sx, default_y, patrol_range) in enumerate(self.regular_enemy_spawns):
-            spawn_id = f"{map_key}:slimer_{idx}"
-            if spawn_id in cleared_ids:
+        for spec in self.regular_enemy_spawns:
+            if spec["spawn_id"] in cleared_ids:
                 continue
-            floor_y = self.get_floor_y_at(sx, default=int(default_y))
-            mob = enemy_cls(
+            feet_y = spec["y"]
+            if spec["snap_to_floor"]:
+                feet_y = self.get_floor_y_at(spec["x"], default=int(feet_y))
+            mob = spec["cls"](
                 self.player,
-                start_x=sx,
-                ground_y=floor_y,
+                start_x=spec["x"],
+                ground_y=feet_y,
                 game_map=self.game_map,
-                patrol_range=patrol_range,
+                patrol_range=spec["patrol_range"],
             )
-            mob.spawn_id = spawn_id
+            mob.spawn_id = spec["spawn_id"]
+            mob.is_outpost = spec["is_outpost"]
             self.regular_enemies.add(mob)
 
         self._rebuild_sprite_groups()
@@ -870,16 +944,18 @@ class Game:
                 # Spawn Sans peacefully waiting inside Judgement Hall for [E] Talk interaction!
                 self._spawn_peaceful_judgement_sans()
         else:
+            # basement 等其他地圖：沒有 enemies 圖層時不會生出任何怪
             self.boss = None
-            self.regular_enemies.empty()
-            self.enemies = pygame.sprite.Group()
-            self.all_sprites = pygame.sprite.Group(self.player)
+            self.respawn_regular_enemies()
 
         self.triggers = self._convert_tiled_portals_to_triggers()
 
-        # If this stage was already cleared earlier, keep all Portals permanently unlocked!
+        # If this stage was already cleared earlier, keep all Portals permanently unlocked
+        # (except require_boss portals whose boss is still alive)
         if self.level_cleared:
             for trigger in self.triggers:
+                if self._portal_boss_pending(trigger):
+                    continue
                 trigger.unlocked = True
                 trigger.unlock_anim_timer = 0.65
             if self.is_boss_arena():
@@ -898,11 +974,130 @@ class Game:
             self.hud.reset(self.player, self.boss, is_tutorial=self.is_tutorial)
 
         self.npcs = self._build_npcs()
+        self.chests = self._build_chests()
+        self.zones = self._build_zones()
+        self.zone_msg_timer = 0.0
+        self._update_zone_walls()
+
+    def _build_zones(self):
+        """Create Zone objects from the current map's Tiled 'zones' object layer."""
+        zones = []
+        for data in self.game_map.zones_data:
+            zone_key = f"{self.map_name()}:{data['id']}"
+            zones.append(Zone(data, zone_key, opened=zone_key in self.opened_doors))
+        return zones
+
+    def _update_zone_walls(self):
+        """隱形牆、關著的門：要擋路就把牆放進 collisions，不用擋了就拿掉。"""
+        flags = self.get_story_flags()
+        walls = self.game_map.collisions
+        for zone in self.zones:
+            blocked = zone.blocks(flags)
+            if blocked and zone.wall_rect is None:
+                zone.wall_rect = pygame.Rect(zone.rect)
+                walls.append(zone.wall_rect)
+            elif not blocked and zone.wall_rect is not None:
+                # 用 is 比對，才不會誤刪大小位置剛好一樣的普通牆
+                for i, rect in enumerate(walls):
+                    if rect is zone.wall_rect:
+                        del walls[i]
+                        break
+                zone.wall_rect = None
+
+    def _update_zones(self, raw_dt):
+        self.zone_msg_timer = max(0.0, self.zone_msg_timer - raw_dt)
+        player_rect = self.player.collision_rect
+        for zone in self.zones:
+            if (
+                zone.kind == "flag"
+                and not self.flags.get(zone.flag, False)
+                and zone.rect.colliderect(player_rect)
+            ):
+                self.flags[zone.flag] = True
+                print(f"[Zone] Flag '{zone.flag}' = True")
+        flags = self.get_story_flags()
+        for zone in self.zones:
+            was_in = zone.can_interact
+            zone.update(player_rect, flags)
+            if not was_in and zone.can_interact:
+                self.audio.play_sfx("prompt_pop")
+        self._update_zone_walls()
+
+    def _show_zone_message(self, text):
+        self.zone_msg = text
+        self.zone_msg_timer = ZONE_MSG_TIME
+
+    def _interact_zone(self, zone):
+        """[E] on a door or a switch."""
+        if zone.kind == "switch":
+            self.flags[zone.flag] = True
+            self._show_zone_message(zone.text)
+            self.audio.play_sfx("checkpoint_heal")
+            print(f"[Zone] Switch on: '{zone.flag}' = True")
+        elif self.get_story_flags().get(zone.requires, False):
+            zone.opened = True
+            self.opened_doors.add(zone.zone_key)
+            self._update_zone_walls()
+            self.audio.play_sfx("checkpoint_heal")
+            print(f"[Zone] Door opened: {zone.zone_key}")
+        else:
+            self._show_zone_message(zone.locked_text)
+            self.audio.play_sfx("prompt_pop")
+        zone.can_interact = False        # 下一幀 update 會重新計算
+
+    def _build_chests(self):
+        """Create Chest objects from the current map's Tiled 'chests' object layer."""
+        chests = []
+        map_key = self.map_name()
+        ids_here = set()
+        for data in self.game_map.chests_data:
+            chest_id = data["chest_id"]
+            owner = self._chest_owner.setdefault(chest_id, map_key)
+            if chest_id in ids_here or owner != map_key:
+                map_warn(
+                    self.current_map_path,
+                    f"chest_id '{chest_id}' 重複了（另一個在 {owner}）。"
+                    f"請在物件圖層 chests 改成全遊戲唯一的名字，例如 chest_id=f3_clock_room。"
+                    f"目前同一個 chest_id 只能領一次金幣。",
+                )
+            ids_here.add(chest_id)
+            chests.append(
+                Chest(
+                    chest_id,
+                    data["coins"],
+                    data["rect"],
+                    opened=chest_id in self.opened_chests,
+                )
+            )
+        return chests
+
+    def _default_npcs_data(self):
+        """地圖沒放的 NPC：有預設 x 的先放到地面上（缺少的警告由 Map.py 印）。"""
+        placed = {d.get("npc_id") for d in self.game_map.npcs_data}
+        result = []
+        for key, specs in DEFAULT_NPCS.items():
+            if key not in self.map_name():
+                continue
+            for npc_id, name, npc_type, x in specs:
+                if npc_id in placed:
+                    continue                # 地圖已經放了，用地圖的
+                if x is None:
+                    continue
+                rect = pygame.Rect(0, 0, 40, 64)
+                rect.midbottom = (x, self.get_floor_y_at(x))
+                result.append({
+                    "name": name,
+                    "npc_id": npc_id,
+                    "rect": rect,
+                    "lines": ["..."],
+                    "type": npc_type,
+                })
+        return result
 
     def _build_npcs(self):
         """Create NPC objects from the current map's Tiled 'npcs' object layer."""
         npcs = []
-        for data in getattr(self.game_map, "npcs_data", []):
+        for data in self.game_map.npcs_data + self._default_npcs_data():
             rect = pygame.Rect(data["rect"])
             # Snap feet onto the ground if the Tiled object is placed slightly off
             floor_y = self.get_floor_y_at(rect.centerx, default=rect.bottom)
@@ -916,14 +1111,35 @@ class Game:
                     sprite_path=data.get("sprite"),
                     portrait_path=data.get("portrait"),
                     npc_type=data.get("type", "talk"),
+                    npc_id=data.get("npc_id", ""),
                 )
             )
+        for n in npcs:
+            if n.npc_id not in NPC_DIALOGUE and n.lines == ["..."]:
+                map_warn(
+                    self.current_map_path,
+                    f"NPC '{n.name}' 沒有 dialogue 也沒有已知的 npc_id。"
+                    f"請在物件圖層 npcs 的這個物件補上 npc_id（例如 butler）或 dialogue=台詞1|台詞2。"
+                    f"目前台詞顯示 \"...\"。",
+                )
         if npcs:
             print(
                 "[NPC] Spawned: "
                 + ", ".join(f"{n.name}({n.npc_type}) @ {n.rect.midbottom}" for n in npcs)
             )
         return npcs
+
+    def _update_miner_visibility(self):
+        """兩個礦工（B1、B3）一次只顯示一個。"""
+        miners = sorted(
+            (n for n in self.npcs if n.npc_id == "miner"), key=lambda n: n.rect.y
+        )
+        if len(miners) < 2:
+            return                      # 只有一個（或沒有）：永遠顯示
+        at_b3 = self.flags["reached_b3"]
+        miners[0].visible = not at_b3   # y 最小 = 位置最高 = B1
+        for n in miners[1:]:
+            n.visible = at_b3           # 比較下面的 = B3
 
     def _can_talk_to_npcs(self):
         """No NPC conversations mid-air or during an active Boss fight."""
@@ -945,7 +1161,7 @@ class Game:
         self.player.velocity_x = 0.0
         self.player.stop_block()
         self.dialogue_box.start(
-            npc.lines,
+            npc.get_lines(self.get_story_flags()),
             on_complete=lambda n=npc: self._on_npc_dialogue_finished(n),
             speaker=npc.name,
             portrait=npc.portrait,
@@ -954,6 +1170,7 @@ class Game:
         )
 
     def _on_npc_dialogue_finished(self, npc):
+        self.talked[npc.npc_id or npc.name] = True
         if npc.on_finish is not None:
             npc.on_finish()
         if npc.npc_type == "shop":
@@ -966,6 +1183,26 @@ class Game:
         self.shop.open(self.player, self.shop_purchases)
         print(f"[Shop] Opened by '{getattr(npc, 'name', '?')}'")
 
+    @staticmethod
+    def _default_flags():
+        return {
+            "visited_f4": False,
+            "elevator_on": False,
+            "has_flashlight": False,
+            "throne_boss_defeated": False,
+            "reached_b3": False,
+        }
+
+    def get_story_flags(self):
+        """給 NPC 台詞用的劇情進度。"""
+        vergil = bool(self.boss_defeated.get("vergil", False))
+        flags = dict(self.flags)
+        flags["has_throne_key"] = vergil      # 不另外存，打敗 Vergil 就算有鑰匙
+        flags["vergil_defeated"] = vergil
+        flags["opened_f2_chest"] = False      # 小任務 17 完成後再接上寶箱
+        flags["talked"] = dict(self.talked)
+        return flags
+
     def new_game(
         self,
         map_path=MAIN_WORLD_PATH,
@@ -976,9 +1213,13 @@ class Game:
         """Initialize a new game session"""
         self.is_tutorial = is_tutorial
         self.current_map_path = map_path
-        self.game_map = self.load_map(map_path)
+        self.game_map = self.load_map(map_path, allow_placeholder=True)
 
-        if spawn_pos is not None:
+        if self.game_map.is_placeholder:
+            # 暫代地圖跟原本的座標對不上，一律站在左邊的地板上
+            spawn_x = 140.0
+            spawn_y = float(self.get_floor_y_at(spawn_x, default=640))
+        elif spawn_pos is not None:
             spawn_x, spawn_y = float(spawn_pos[0]), float(spawn_pos[1])
         elif is_tutorial:
             spawn_x = 96.0
@@ -997,12 +1238,16 @@ class Game:
             self.sans_encounter_started = False
             self.saved_cleared_enemies = {}
             self.boss_defeated = {"sans": False, "vergil": False}
+            self.flags = self._default_flags()
+            self.talked = {}
             self.cleared_stages = {}
             self.level_cleared = False
             self.respawn_map_path = map_path
             self.respawn_position = (spawn_x, spawn_y)
             self.shop_purchases = {}
             self.coin_looted_ids = set()
+            self.opened_chests = set()
+            self.opened_doors = set()
         self.checkpoint_msg_timer = 0.0
 
         # CONTINUE (keep_progress) builds a fresh Player: carry the coins over
@@ -1234,8 +1479,7 @@ class Game:
                 # resurrect on Checkpoint heal or subsequent death respawns!
                 map_key = self.map_name()
                 all_ids = {
-                    f"{map_key}:slimer_{idx}"
-                    for idx in range(len(self._get_regular_enemy_spawn_specs()))
+                    spec["spawn_id"] for spec in self._get_regular_enemy_spawn_specs()
                 }
                 alive_ids = {
                     getattr(m, "spawn_id", None)
@@ -1251,6 +1495,26 @@ class Game:
                 print(
                     f"[Checkpoint] Saved & Healed at {cp.name} {cp.spawn_pos}; persisted {len(self.saved_cleared_enemies.get(map_key, ()))} cleared enemies."
                 )
+                return
+
+        # 1b. Chest Interaction ([E] Open)
+        for chest in self.chests:
+            if chest.can_interact:
+                coins = chest.open()
+                self.player.coins += coins
+                self.opened_chests.add(chest.chest_id)
+                for other in self.chests:   # 同一張圖有重複 chest_id 時一起打開
+                    if other.chest_id == chest.chest_id:
+                        other.opened = True
+                        other.can_interact = False
+                self.audio.play_sfx("checkpoint_heal")
+                print(f"[Chest] Opened '{chest.chest_id}': +{coins} coins")
+                return
+
+        # 1c. Door / Switch Interaction
+        for zone in self.zones:
+            if zone.can_interact:
+                self._interact_zone(zone)
                 return
 
         # 2. Portal Interaction ([E] Enter Portal)
@@ -1275,6 +1539,15 @@ class Game:
             if not was_in and cp.can_interact:
                 self.audio.play_sfx("prompt_pop")
 
+        for chest in self.chests:
+            was_in = chest.can_interact
+            chest.update(raw_dt, player_rect)
+            if not was_in and chest.can_interact:
+                self.audio.play_sfx("prompt_pop")
+
+        self._update_zones(raw_dt)
+
+        self._update_miner_visibility()
         for npc in self.npcs:
             was_in = npc.can_interact
             npc.update(raw_dt, player_rect)
@@ -1885,7 +2158,15 @@ class Game:
                     target_map=MAIN_WORLD_PATH,
                     spawn_pos=(spawn_x, spawn_y),
                 )
-                change_map(self, target_trigger, GameMap)
+                change_map(
+                    self,
+                    target_trigger,
+                    lambda path: GameMap(path, allow_placeholder=True),
+                )
+                if self.game_map.is_placeholder:
+                    # 暫代地圖跟 MAIN_WORLD_SPAWN 對不上：從左邊地板上方落下
+                    spawn_x = 140.0
+                    spawn_y = float(self.get_floor_y_at(spawn_x, default=640)) - 200.0
                 self.setup_map_state()
                 # Position player in mid-air inside the lingering arrival rift to drop onto the floor!
                 self.player.ground_y = float(self.get_floor_y_at(spawn_x, default=640))
@@ -2183,6 +2464,8 @@ class Game:
                 self.boss_defeated["vergil"] = True
             unlocked_any = False
             for trigger in self.triggers:
+                if self._portal_boss_pending(trigger):
+                    continue
                 if trigger.unlock(vfx_group=self.vfx_group):
                     unlocked_any = True
             if self.is_boss_arena() or (self.is_main_world() and self.boss_defeated.get("sans", False)):
@@ -2203,6 +2486,11 @@ class Game:
                 self.portal_unlock_banner_timer = 3.4
                 self.audio.play_sfx("level_clear")
                 print(f"[Stage Clear] '{self.map_name()}' Cleared! Portal Unlocked.")
+
+        # 7b. require_boss portals appear as soon as their boss is defeated
+        for trigger in self.triggers:
+            if trigger.require_boss and not self._portal_boss_pending(trigger):
+                trigger.unlock(self.vfx_group)
 
         # 8. Update VFX & Hitboxes
         for vfx in list(self.vfx_group):
@@ -2290,6 +2578,14 @@ class Game:
                     self.camera_y,
                     self.font_prompt,
                     is_active=(cp is self.active_checkpoint),
+                )
+            for chest in self.chests:
+                chest.draw(
+                    self.world_surface, self.camera_x, self.camera_y, self.font_prompt
+                )
+            for zone in self.zones:
+                zone.draw(
+                    self.world_surface, self.camera_x, self.camera_y, self.font_prompt
                 )
             show_npc_prompt = not self.dialogue_box.active and self._can_talk_to_npcs()
             for npc in self.npcs:
@@ -2392,6 +2688,8 @@ class Game:
                             trigger.rect.centery - self.camera_y,
                         )
                 for npc in self.npcs:
+                    if not npc.visible:
+                        continue
                     npc_rect = getattr(npc, "rect", None)
                     if npc_rect is not None:
                         self.flashlight.add_light(
@@ -2459,6 +2757,8 @@ class Game:
                     )
                 for npc in self.npcs:
                     npc.draw_debug(self.world_surface, self.camera_x, self.camera_y)
+                for zone in self.zones:
+                    zone.draw_debug(self.world_surface, self.camera_x, self.camera_y)
 
             # ==================== Pass 2: Apply Dynamic Camera Zoom (1.40x Boss Intro / 1.15x Parry) onto self.screen ====================
             self._blit_world_with_zoom()
@@ -2506,6 +2806,9 @@ class Game:
                     debug_lines = [
                         f"BOSS: None | Slimers={len(self.regular_enemies)}",
                     ]
+
+                on_flags = [k for k, v in self.get_story_flags().items() if v is True]
+                debug_lines.append("FLAGS: " + (", ".join(on_flags) or "-"))
 
                 panel_x, panel_y = 24, 114
                 line_surfs = [
@@ -2589,6 +2892,13 @@ class Game:
                     (110, 245, 255),
                     (WIDTH // 2, 86),
                 )
+
+            if self.zone_msg_timer > 0.0:
+                msg_surf = self.font_small.render(self.zone_msg, False, (255, 232, 150))
+                box = msg_surf.get_rect(center=(WIDTH // 2, 130)).inflate(28, 16)
+                pygame.draw.rect(self.screen, (14, 18, 30), box, border_radius=4)
+                pygame.draw.rect(self.screen, (236, 186, 60), box, 2, border_radius=4)
+                self.screen.blit(msg_surf, msg_surf.get_rect(center=box.center))
 
             if (
                 not self.is_tutorial

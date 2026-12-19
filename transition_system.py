@@ -25,6 +25,7 @@ class MapTrigger:
         unlocked=False,
         trigger_mode="interact",
         hidden=False,
+        require_boss="",
     ):
         self.rect = rect if isinstance(rect, pygame.Rect) else pygame.Rect(rect)
         self.interaction_rect = self.rect.inflate(36, 20)
@@ -35,6 +36,7 @@ class MapTrigger:
         self.name = name
         self.trigger_mode = trigger_mode  # "interact" ([E]), "collision" (auto overlap), "hole_jump" (overlap + jump)
         self.hidden = bool(hidden)
+        self.require_boss = require_boss  # "sans" / "vergil"：打倒後才解鎖；空字串 = 沒有條件
 
         self.unlocked = bool(unlocked)
         self.unlock_anim_timer = 0.65 if self.unlocked else 0.0

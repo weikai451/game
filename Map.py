@@ -6,6 +6,141 @@ import pytmx.util_pygame
 from collision import CollisionSystem
 
 _MAP_TILE_CACHE = {}
+PORTAL_BOSSES = ("sans", "vergil")   # 傳送門 require_boss 可以填的值
+PLACEHOLDER_SIZE = (2560, 1280)      # 暫代地圖的寬、高
+PLACEHOLDER_FLOOR_Y = 1152           # 暫代地圖的地板 y
+_MAP_WARNED = set()   # 記住印過的 (地圖檔名, 訊息)
+MAP_WARNINGS = []     # 照順序存 (地圖檔名, 訊息)，給 tools/check_maps.py 產生清單
+
+# ----------------------------------------------------------------------
+# 每張地圖應該有的內容（名字照 plans/Tiled物件命名規則.md）。
+# 最外層的 key 是地圖檔名關鍵字；要增減檢查項目改這裡就好。
+# ----------------------------------------------------------------------
+# 圖層名 -> (要放什麼, 目前狀況)。collisions 每張地圖都要有，另外檢查。
+EXPECTED_LAYERS = {
+    "main_world": {
+        "checkpoints": ("在地板表面放點，屬性 order=1（int）", "這張圖沒有存檔點"),
+        "npcs": ("放矩形 40x64（底邊貼地板），屬性 npc_id=butler", "只有程式預設的 NPC"),
+        "chests": (
+            "放矩形 32x32（底邊貼地板），屬性 chest_id=f2_bookshelf、coins=30",
+            "這張圖沒有寶箱",
+        ),
+        "zones": ("放矩形，屬性 zone=flag、flag=visited_f4", "這張圖沒有觸發區、門和開關"),
+        "enemies": (
+            "在地板表面放點，屬性 enemy=slimer、patrol_range=90、is_outpost=true",
+            "用 Main.py 寫死的小怪位置",
+        ),
+    },
+    "basement": {
+        "checkpoints": ("在地板表面放點，屬性 order=1（int）", "這張圖沒有存檔點"),
+        "npcs": ("放矩形 40x64（底邊貼地板），屬性 npc_id=miner", "只有程式預設的 NPC"),
+        "enemies": (
+            "在地板表面放點，屬性 enemy=slimer、patrol_range=90、is_outpost=false",
+            "地下室沒有小怪",
+        ),
+    },
+}
+
+# (npc_id, type, 目前狀況)；預設位置寫在 Main.py 的 DEFAULT_NPCS
+EXPECTED_NPC_IDS = {
+    "main_world": (
+        ("butler", "talk", "先用程式預設位置"),
+        ("merchant", "shop", "先用程式預設位置"),
+        ("librarian", "talk", "不會出現"),
+        ("knight", "talk", "不會出現"),
+    ),
+    "basement": (
+        ("miner", "talk", "先用程式預設位置"),
+        ("basement_merchant", "shop", "先用程式預設位置"),
+    ),
+}
+
+# (zone, flag, 說明, 怎麼放, 目前狀況)；flag=None 表示只看 zone
+EXPECTED_ZONES = {
+    "main_world": (
+        (
+            "flag",
+            "visited_f4",
+            "觸發區 flag（visited_f4）",
+            "蓋住 F4 的矩形，屬性 zone=flag、flag=visited_f4",
+            "走到 F4 不會設旗標",
+        ),
+        (
+            "dark_wall",
+            None,
+            "暗走廊隱形牆 dark_wall",
+            "擋住整條走廊高度的矩形（例如 32x160），屬性 zone=dark_wall、requires=has_flashlight",
+            "暗走廊沒有牆擋路",
+        ),
+        (
+            "door",
+            None,
+            "王座門 door",
+            "擋住門口的矩形，屬性 zone=door、requires=has_throne_key、"
+            "locked_text=You need the Throne Key.",
+            "沒有王座門",
+        ),
+        (
+            "switch",
+            "elevator_on",
+            "電梯開關 switch（elevator_on）",
+            "矩形（例如 32x48，底邊貼地板），屬性 zone=switch、flag=elevator_on、"
+            "text=Elevator is on: F1 <-> F3",
+            "電梯無法啟動",
+        ),
+    ),
+    "basement": (
+        (
+            "flag",
+            "reached_b3",
+            "觸發區 flag（reached_b3）",
+            "蓋住 B3 的矩形，屬性 zone=flag、flag=reached_b3",
+            "走到 B3 不會設旗標",
+        ),
+    ),
+}
+
+# target：target 要包含的字；name / require_boss：None 表示不檢查
+EXPECTED_PORTALS = {
+    "main_world": (
+        {
+            "target": "basement",
+            "name": "hole",
+            "require_boss": None,
+            "how": "Name=hole、target=basement.tmx、spawn_x、spawn_y（float）",
+            "now": "不能從地洞進地下室",
+        },
+    ),
+    "basement": (
+        {
+            "target": "main_world",
+            "name": None,
+            "require_boss": "vergil",
+            "how": "Name=Exit to Castle、target=main_world.tmx、spawn_x、spawn_y（float）、"
+            "require_boss=vergil",
+            "now": "地下室沒有出口",
+        },
+    ),
+}
+
+
+def map_warn(map_path, message):
+    """同一張圖、同一句話整場遊戲只印一次，並存進 MAP_WARNINGS。"""
+    key = (os.path.basename(str(map_path)), message)
+    if key in _MAP_WARNED:
+        return
+    _MAP_WARNED.add(key)
+    MAP_WARNINGS.append(key)
+    print(f"[地圖待補] {key[0]}: {message}")
+
+
+def _expected_for(table, map_path, default=()):
+    """依地圖檔名關鍵字，從上面的常數表取出這張圖的項目。"""
+    name = os.path.basename(str(map_path)).lower()
+    for keyword, expected in table.items():
+        if keyword in name:
+            return expected
+    return default
 
 
 def _load_tmx_safe(map_path):
@@ -40,9 +175,21 @@ def _load_cached_tile(path):
 
 
 class GameMap:
-    def __init__(self, map_path):
+    def __init__(self, map_path, allow_placeholder=False):
+        """
+        allow_placeholder=True：地圖檔不存在或讀取失敗時改用暫代地圖（tmx_data 是 None）；
+        False：照常丟出例外，讓傳送門流程把玩家留在原地。
+        """
         self.map_path = map_path
-        self.tmx_data = _load_tmx_safe(map_path)
+        self.is_placeholder = False
+        try:
+            self.tmx_data = _load_tmx_safe(map_path)
+        except Exception as exc:
+            if not allow_placeholder:
+                raise
+            self.tmx_data = None
+            self.is_placeholder = True
+            self._warn_placeholder(exc)
         lower_path = map_path.lower()
         self.is_golden_hall = ("main_world" in lower_path) or ("sans_arena" in lower_path)
         self.is_tutorial_map = "tutorial" in lower_path
@@ -64,10 +211,14 @@ class GameMap:
         self._bg_dim_surf = None
 
         # Map dimensions
-        self.tile_width = self.tmx_data.tilewidth
-        self.tile_height = self.tmx_data.tileheight
-        self.width = self.tmx_data.width * self.tile_width
-        self.height = self.tmx_data.height * self.tile_height
+        if self.is_placeholder:
+            self.tile_width = self.tile_height = 16
+            self.width, self.height = PLACEHOLDER_SIZE
+        else:
+            self.tile_width = self.tmx_data.tilewidth
+            self.tile_height = self.tmx_data.tileheight
+            self.width = self.tmx_data.width * self.tile_width
+            self.height = self.tmx_data.height * self.tile_height
 
         # Separated collision geometry:
         # - self.collisions: Solid walls & floors (block all 4 directions, non-droppable)
@@ -81,9 +232,17 @@ class GameMap:
         self.polygon_bboxes = []
         self.portals = []
         self.npcs_data = []
+        self.chests_data = []
+        self.zones_data = []
+        self.enemies_data = []
 
         self.collision_system = CollisionSystem(self)
         self.show_collision_debug = True
+        self.object_layer_names = set()
+
+        if self.is_placeholder:
+            self._build_placeholder()
+            return
 
         # Find Collisions object group (case-insensitive) and scan object groups for portals
         collision_layer = None
@@ -91,6 +250,8 @@ class GameMap:
             if not isinstance(layer, pytmx.TiledObjectGroup):
                 continue
             layer_name = (getattr(layer, "name", "") or "").strip().lower()
+            if len(layer) > 0:   # 空的圖層當成還沒畫
+                self.object_layer_names.add(layer_name)
             if layer_name == "collisions":
                 collision_layer = layer
             elif layer_name == "npcs":
@@ -98,6 +259,17 @@ class GameMap:
                     npc_data = self._extract_npc_data(obj)
                     if npc_data is not None:
                         self.npcs_data.append(npc_data)
+            elif layer_name == "chests":
+                for obj in layer:
+                    self.chests_data.append(self._extract_chest_data(obj))
+            elif layer_name == "zones":
+                for obj in layer:
+                    zone_data = self._extract_zone_data(obj)
+                    if zone_data is not None:
+                        self.zones_data.append(zone_data)
+            elif layer_name == "enemies":
+                for obj in layer:
+                    self.enemies_data.append(self._extract_enemy_data(obj))
             elif layer_name != "checkpoints":
                 for obj in layer:
                     portal_data = self._extract_portal_data(obj)
@@ -169,6 +341,8 @@ class GameMap:
                     else:
                         self.collisions.append(rect)
 
+        self._report_missing_map_content()
+
     @staticmethod
     def _extract_npc_data(obj):
         """
@@ -184,7 +358,6 @@ class GameMap:
         raw_dialogue = str(props.get("dialogue", "") or "")
         lines = [ln.strip() for ln in raw_dialogue.split("|") if ln.strip()]
         if not lines:
-            print(f"[Map System] WARNING: NPC '{name}' has no 'dialogue' property.")
             lines = ["..."]
 
         w = round(getattr(obj, "width", 0) or 0)
@@ -200,6 +373,7 @@ class GameMap:
         ).strip().lower()
         return {
             "name": name,
+            "npc_id": str(props.get("npc_id") or "").strip().lower(),
             "rect": rect,
             "lines": lines,
             "sprite": props.get("sprite") or None,
@@ -207,8 +381,316 @@ class GameMap:
             "type": npc_type if npc_type in ("talk", "shop") else "talk",
         }
 
-    @staticmethod
-    def _extract_portal_data(obj):
+    def _extract_chest_data(self, obj):
+        """
+        Parse a Tiled object on the 'chests' layer:
+        - chest_id: unique across the whole game (remembers which chests were opened)
+        - coins: how many coins the chest gives
+        Point objects (no size) become a 32x32 chest standing on that point.
+        """
+        props = getattr(obj, "properties", {}) or {}
+        obj_id = getattr(obj, "id", "?")
+
+        w = round(getattr(obj, "width", 0) or 0)
+        h = round(getattr(obj, "height", 0) or 0)
+        if w <= 0 or h <= 0:
+            rect = pygame.Rect(0, 0, 32, 32)
+            rect.midbottom = (round(obj.x), round(obj.y))
+        else:
+            rect = pygame.Rect(round(obj.x), round(obj.y), w, h)
+
+        chest_id = str(props.get("chest_id") or "").strip()
+        if not chest_id:
+            map_stem = os.path.splitext(os.path.basename(str(self.map_path)))[0]
+            chest_id = f"{map_stem}_chest_{obj_id}"
+            map_warn(
+                self.map_path,
+                f"圖層 chests 的寶箱（物件 id={obj_id}）缺少 chest_id。"
+                f"請補屬性 chest_id=f2_bookshelf（string，全遊戲不能重複）。"
+                f"目前用 '{chest_id}'。",
+            )
+
+        try:
+            coins = int(props.get("coins"))
+        except (TypeError, ValueError):
+            coins = -1
+        if coins < 0:
+            coins = 10
+            map_warn(
+                self.map_path,
+                f"寶箱 '{chest_id}' 缺少 coins 或不是有效數字。"
+                f"請補屬性 coins=30（int）。目前用 10。",
+            )
+
+        if any(props.get(key) for key in ("target", "target_map", "target map")):
+            map_warn(
+                self.map_path,
+                f"寶箱 '{chest_id}' 有 target 屬性，寶箱不能當傳送門。"
+                f"請刪掉 target，或把物件移到圖層 portals。目前忽略 target。",
+            )
+
+        return {"chest_id": chest_id, "coins": coins, "rect": rect}
+
+    def _warn_placeholder(self, exc):
+        name = os.path.basename(str(self.map_path))
+        if os.path.isfile(self.map_path):
+            problem = f"地圖檔讀取失敗（{type(exc).__name__}: {exc}）。請用 Tiled 打開 map/{name} 檢查後重新存檔"
+        else:
+            problem = f"找不到地圖檔。請用 Tiled 畫好後存成 map/{name}"
+        map_warn(
+            self.map_path,
+            f"{problem}，至少要有物件圖層 collisions（矩形地板）。目前使用程式產生的暫代地圖。",
+        )
+
+    def _build_placeholder(self):
+        """暫代地圖：一片地板、左右牆、3 個 one_way 平台。"""
+        w, h = PLACEHOLDER_SIZE
+        floor_y = PLACEHOLDER_FLOOR_Y
+        self.collisions.extend(
+            (
+                pygame.Rect(0, floor_y, w, h - floor_y),
+                pygame.Rect(0, 0, 32, h),
+                pygame.Rect(w - 32, 0, 32, h),
+            )
+        )
+        for x, y in ((500, 1056), (900, 976), (1300, 1056)):
+            plat = pygame.Rect(x, y, 224, 16)
+            self.platforms.append(plat)
+            self.visible_platforms.append(plat)
+
+    def _report_missing_map_content(self):
+        """載入完檢查這張圖缺什麼（對照檔案上方的 EXPECTED_* 表），只印警告、不改地圖。"""
+        path = self.map_path
+
+        # 1. 圖層
+        if "collisions" not in self.object_layer_names:
+            map_warn(
+                path,
+                "缺少物件圖層 'collisions'（或裡面沒有物件）。請新增物件圖層 collisions，用矩形畫地板和牆，"
+                "單向平台加屬性 one_way=true（bool）。目前這張圖沒有地板，角色會掉下去。",
+            )
+        for layer_name, (how, now) in _expected_for(EXPECTED_LAYERS, path, {}).items():
+            if layer_name not in self.object_layer_names:
+                map_warn(
+                    path,
+                    f"缺少物件圖層 '{layer_name}'（或裡面沒有物件）。請新增物件圖層 {layer_name}，{how}。目前{now}。",
+                )
+
+        # 2. NPC
+        placed_ids = {n["npc_id"] for n in self.npcs_data}
+        no_id = "、".join(n["name"] for n in self.npcs_data if not n["npc_id"])
+        for npc_id, npc_type, now in _expected_for(EXPECTED_NPC_IDS, path):
+            if npc_id in placed_ids:
+                continue
+            hint = f"（圖上的 {no_id} 還沒填 npc_id，如果就是它，補 npc_id 就好）" if no_id else ""
+            map_warn(
+                path,
+                f"缺少 NPC '{npc_id}'。請在物件圖層 npcs 放矩形 40x64（底邊貼地板），"
+                f"屬性 npc_id={npc_id}、type={npc_type}{hint}。目前{now}。",
+            )
+
+        # 3. 觸發區、門、開關
+        for kind, flag, what, how, now in _expected_for(EXPECTED_ZONES, path):
+            if not any(
+                z["zone"] == kind and (flag is None or z["flag"] == flag)
+                for z in self.zones_data
+            ):
+                map_warn(path, f"缺少{what}。請在物件圖層 zones 放{how}。目前{now}。")
+
+        # 4. 這張圖一定要有的傳送門
+        for want in _expected_for(EXPECTED_PORTALS, path):
+            matches = [
+                p
+                for p in self.portals
+                if want["target"] in os.path.basename(p["target_map"]).lower()
+            ]
+            if not matches:
+                map_warn(
+                    path,
+                    f"缺少通往 {want['target']} 的傳送門。請在物件圖層 portals 放矩形，"
+                    f"{want['how']}。目前{want['now']}。",
+                )
+                continue
+            if want["name"] and not any(p["name"].lower() == want["name"] for p in matches):
+                map_warn(
+                    path,
+                    f"通往 {want['target']} 的傳送門（物件 id={matches[0]['id']}）名稱不對。"
+                    f"請把物件名稱改成 Name={want['name']}。目前當成一般傳送門。",
+                )
+            if want["require_boss"]:
+                for p in matches:
+                    if p["require_boss"] != want["require_boss"]:
+                        map_warn(
+                            path,
+                            f"傳送門 '{p['name'] or p['id']}'（通往 {want['target']}）"
+                            f"沒有設定 require_boss={want['require_boss']}。"
+                            f"請補屬性 require_boss={want['require_boss']}（string）。"
+                            f"目前沒有打倒 {want['require_boss']} 也能用。",
+                        )
+
+        # 5. 每個傳送門的目標地圖要存在
+        for p in self.portals:
+            if not self._target_map_exists(p["target_map"]):
+                map_warn(
+                    path,
+                    f"傳送門 '{p['name'] or p['id']}' 的 target='{p['target_map']}' 在 map/ 找不到。"
+                    f"請把地圖存成 map/{os.path.basename(p['target_map'])}，"
+                    f"或改成存在的檔名，例如 target=main_world.tmx（string）。目前這個傳送門不能正常使用。",
+                )
+
+    def _target_map_exists(self, target_map):
+        """跟 Game.resolve_map_path 一樣，boss1 找不到時也接受 bass1。"""
+        folder = os.path.dirname(str(self.map_path))
+        name = os.path.basename(target_map)
+        return any(
+            os.path.isfile(os.path.join(folder, n))
+            for n in (name, name.replace("boss1", "bass1"))
+        )
+
+    def _extract_zone_data(self, obj):
+        """
+        Parse a Tiled object on the 'zones' layer (zone = flag / dark_wall / door / switch).
+        Returns None when the object can not be used.
+        """
+        props = getattr(obj, "properties", {}) or {}
+        obj_id = getattr(obj, "id", "?")
+
+        def text_prop(key):
+            return str(props.get(key) or "").strip()
+
+        kind = text_prop("zone").lower()
+        if kind not in ("flag", "dark_wall", "door", "switch"):
+            map_warn(
+                self.map_path,
+                f"圖層 zones 的物件 id={obj_id} 的 zone='{kind}' 不認得。"
+                f"請改成 zone=flag、dark_wall、door 或 switch（string）。目前略過這個物件。",
+            )
+            return None
+        label = f"圖層 zones 的 {kind}（物件 id={obj_id}）"
+
+        flag = text_prop("flag")
+        if kind in ("flag", "switch") and not flag:
+            example = "visited_f4" if kind == "flag" else "elevator_on"
+            map_warn(
+                self.map_path,
+                f"{label}缺少 flag。請補屬性 flag={example}（string）。目前略過這個物件。",
+            )
+            return None
+
+        requires = text_prop("requires")
+        if kind in ("dark_wall", "door") and not requires:
+            requires = "has_flashlight" if kind == "dark_wall" else "has_throne_key"
+            map_warn(
+                self.map_path,
+                f"{label}缺少 requires。請補屬性 requires={requires}（string）。"
+                f"目前用 {requires}。",
+            )
+
+        locked_text = text_prop("locked_text")
+        if kind == "door" and not locked_text:
+            locked_text = "You need the Throne Key." if requires == "has_throne_key" else "It is locked."
+            map_warn(
+                self.map_path,
+                f"{label}缺少 locked_text。請補屬性 locked_text={locked_text}（string）。"
+                f"目前用這句預設文字。",
+            )
+
+        text = text_prop("text")
+        if kind == "switch" and not text:
+            text = "Elevator is on: F1 <-> F3" if flag == "elevator_on" else "Switched on."
+            map_warn(
+                self.map_path,
+                f"{label}缺少 text。請補屬性 text={text}（string）。目前用這句預設文字。",
+            )
+
+        w = round(getattr(obj, "width", 0) or 0)
+        h = round(getattr(obj, "height", 0) or 0)
+        if w <= 0 or h <= 0:
+            rect = pygame.Rect(0, 0, 64, 64)
+            rect.midbottom = (round(obj.x), round(obj.y))
+            map_warn(
+                self.map_path,
+                f"{label}是點或沒有寬高。請在 zones 改用矩形。目前展開成 64x64。",
+            )
+        else:
+            rect = pygame.Rect(round(obj.x), round(obj.y), w, h)
+
+        if any(props.get(key) for key in ("target", "target_map", "target map")):
+            map_warn(
+                self.map_path,
+                f"{label}有 target 屬性，zones 不能當傳送門。"
+                f"請刪掉 target，或把物件移到圖層 portals。目前忽略 target。",
+            )
+
+        return {
+            "id": obj_id,
+            "zone": kind,
+            "rect": rect,
+            "flag": flag,
+            "requires": requires,
+            "locked_text": locked_text,
+            "text": text,
+            "name": str(getattr(obj, "name", None) or "").strip(),
+        }
+
+    def _extract_enemy_data(self, obj):
+        """
+        Parse a Tiled object on the 'enemies' layer (x, y = feet position):
+        - enemy: enemy kind (only 'slimer' for now)
+        - patrol_range: patrol distance in pixels
+        - is_outpost: counts toward outpost_cleared in main_world
+        Rectangles use their bottom center as the feet position.
+        """
+        props = getattr(obj, "properties", {}) or {}
+        obj_id = getattr(obj, "id", "?")
+        label = f"圖層 enemies 的小怪（物件 id={obj_id}）"
+
+        w = getattr(obj, "width", 0) or 0
+        h = getattr(obj, "height", 0) or 0
+
+        enemy = str(props.get("enemy") or "").strip().lower()
+        if not enemy:
+            enemy = "slimer"
+            map_warn(
+                self.map_path,
+                f"{label}缺少 enemy。請補屬性 enemy=slimer（string）。目前用 slimer。",
+            )
+
+        try:
+            patrol_range = float(props.get("patrol_range"))
+        except (TypeError, ValueError):
+            patrol_range = 90.0
+            map_warn(
+                self.map_path,
+                f"{label}缺少 patrol_range 或不是有效數字。"
+                f"請補屬性 patrol_range=90（float）。目前用 90。",
+            )
+
+        raw_outpost = props.get("is_outpost")
+        if raw_outpost is None and "main_world" in os.path.basename(str(self.map_path)).lower():
+            map_warn(
+                self.map_path,
+                f"{label}缺少 is_outpost。前哨站的怪請補屬性 is_outpost=true（bool），"
+                f"其他的填 false。目前當成 false，不算進前哨站。",
+            )
+
+        if any(props.get(key) for key in ("target", "target_map", "target map")):
+            map_warn(
+                self.map_path,
+                f"{label}有 target 屬性，小怪不能當傳送門。"
+                f"請刪掉 target，或把物件移到圖層 portals。目前忽略 target。",
+            )
+
+        return {
+            "id": obj_id,
+            "enemy": enemy,
+            "x": float(obj.x + w / 2),
+            "y": float(obj.y + h),
+            "patrol_range": patrol_range,
+            "is_outpost": str(raw_outpost).strip().lower() in ("true", "1", "yes"),
+        }
+
+    def _extract_portal_data(self, obj):
         """Parse a Tiled object into portal metadata if it defines a target map."""
         props = getattr(obj, "properties", {}) or {}
         target_map = (
@@ -228,12 +710,24 @@ class GameMap:
         obj_name = getattr(obj, "name", None) or props.get("name") or ""
         # 沒設 spawn_x / spawn_y 時：x 用目標地圖預設出生點 140，
         # y 留 None，由 Game.handle_map_switch 以 get_floor_y_at(x) 取地面高度。
-        if raw_sx is None or raw_sy is None:
-            print(
-                f"[Map System] WARNING: portal '{obj_name or getattr(obj, 'id', '?')}' -> "
-                f"{target_map} is missing spawn_x/spawn_y; using default "
-                f"(x=140, y=floor). Please add these properties in Tiled."
+        for key, raw, example, now in (
+            ("spawn_x", raw_sx, "目標地圖的出生 x，例如 140", "用 x=140"),
+            ("spawn_y", raw_sy, "目標地圖的地板表面 y，例如 640", "用目標地圖在出生 x 的地面高度"),
+        ):
+            if raw is None:
+                map_warn(
+                    self.map_path,
+                    f"傳送門 '{obj_name or getattr(obj, 'id', '?')}'（通往 {target_map}）缺少 {key}。"
+                    f"請補屬性 {key}（float，{example}）。目前{now}。",
+                )
+        require_boss = str(props.get("require_boss") or "").strip().lower()
+        if require_boss and require_boss not in PORTAL_BOSSES:
+            map_warn(
+                self.map_path,
+                f"傳送門 '{obj_name or getattr(obj, 'id', '?')}' 的 require_boss='{require_boss}' 不認得。"
+                f"請改成 require_boss=sans 或 vergil（string）。目前當成沒有設定。",
             )
+            require_boss = ""   # 不認得的 Boss 永遠打不倒，留著會讓門永遠不開
         spawn_x = 140.0 if raw_sx is None else float(raw_sx)
         spawn_y = None if raw_sy is None else float(raw_sy)
         return {
@@ -248,6 +742,7 @@ class GameMap:
             "target_map": str(target_map),
             "spawn_x": spawn_x,
             "spawn_y": spawn_y,
+            "require_boss": require_boss,
             "properties": props,
         }
 
@@ -256,7 +751,11 @@ class GameMap:
         sh = screen.get_height()
 
         # 1. Draw Tiled Image Layers & Tile Layers (with viewport culling)
-        for layer in self.tmx_data.visible_layers:
+        if self.is_placeholder:
+            for rect in self.collisions:
+                pygame.draw.rect(screen, (54, 58, 74), rect.move(-camera_x, -camera_y))
+
+        for layer in self.tmx_data.visible_layers if self.tmx_data is not None else ():
             if isinstance(layer, pytmx.TiledImageLayer):
                 if layer.image:
                     img_x = getattr(layer, "offsetx", getattr(layer, "x", 0)) or 0
