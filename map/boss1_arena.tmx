@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <map version="1.10" tiledversion="1.12.2" orientation="orthogonal" renderorder="right-down" width="86" height="48" tilewidth="16" tileheight="16" infinite="0" nextlayerid="4" nextobjectid="12">
- <imagelayer id="3" name="arena_bg" offsetx="64" offsety="0">
+ <imagelayer id="3" name="arena_bg" offsetx="16" offsety="0">
   <image source="../Background/Gemini_Generated_Image_uejq06uejq06uejq.jpg" width="1343" height="784"/>
  </imagelayer>
  <objectgroup id="2" name="Collisions">

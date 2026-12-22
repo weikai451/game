@@ -4,14 +4,14 @@ import pygame
 from Settings import WIDTH, HEIGHT
 
 # ---- 可調參數 ----
-FLASHLIGHT_DARKNESS = 235          # 黑幕不透明度 (0~255)，越大越暗
-FLASHLIGHT_RADIUS = 75             # 玩家周圍小光圈半徑 (px)
+FLASHLIGHT_DARKNESS = 190          # 黑幕不透明度 (0~255)，越大越暗
+FLASHLIGHT_RADIUS = 80             # 玩家周圍小光圈半徑 (px)
 FLASHLIGHT_CORE = 0.55             # 小光圈「全亮核心」佔半徑比例，其餘為柔邊
 FLASHLIGHT_BEAM_LENGTH = 360       # 前方光束長度 (px)
 FLASHLIGHT_BEAM_HALF_WIDTH = 110   # 光束末端半寬 (px)
-FLASHLIGHT_BEAM_BRIGHTNESS = 0.82  # 光束亮度 (0~1)
+FLASHLIGHT_BEAM_BRIGHTNESS = 0.85  # 光束亮度 (0~1)
 FLASHLIGHT_BEAM_GAP = 8            # 光束起點距離玩家中心 (px)
-SMALL_LIGHT_RADIUS = 70            # 存檔點 / 傳送門 / NPC 小光半徑
+SMALL_LIGHT_RADIUS = 75            # 存檔點 / 傳送門 / NPC 小光半徑
 SMALL_LIGHT_CORE = 0.2
 
 

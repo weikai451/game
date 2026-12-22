@@ -45,8 +45,9 @@ BASEMENT_DROP_HEIGHT = 160.0
 BASEMENT_LIGHT_OPEN_TIME = 0.8
 BASEMENT_INTRO_FAILSAFE = 3.0
 
-# Main world spawn (x, y): mid-air, player drops onto the floor below
-MAIN_WORLD_SPAWN = (100.0, 1887.0)
+# Main world spawn: Tiled object layer 'start'; without it, x below on the ground
+MAIN_WORLD_FALLBACK_X = 100.0
+RIFT_ARRIVAL_DROP = 48.0   # 教學關過場進主世界：從 start 上方這麼高落下
 from bosses import Sans, Vergil
 from enemies import Slimer
 from audio_manager import get_audio
@@ -92,6 +93,10 @@ DEFAULT_NPCS = {
     ],
 }
 
+
+# 鏡頭平滑跟隨的速度：越大追得越快（每秒縮短距離的比例，約 1/速度 秒追上大半）
+CAMERA_FOLLOW_X = 10.0
+CAMERA_FOLLOW_Y = 6.0
 
 ZONE_MSG_TIME = 2.0   # 門、開關的提示文字顯示幾秒
 
@@ -790,13 +795,15 @@ class Game:
         self.boss.arena_right_x = 3580.0
         self.boss.start_pre_battle_wait()
 
-    def update_camera(self, raw_dt=1 / 60):
+    def update_camera(self, raw_dt=None):
+        """raw_dt=None：直接對準（開新遊戲、換地圖、重生）；有 raw_dt：平滑跟隨。"""
         # Stage 3 (Vergil 1376x768) uses fixed centered camera;
         # During Boss INTRO cutscene, smoothly pan & lock camera dead-center onto the Boss!
         # Otherwise smoothly follow player within map (or Judgement Hall) bounds.
         if self.is_vergil_arena():
             self.camera_x = (self.game_map.width - WIDTH) // 2
             self.camera_y = (self.game_map.height - HEIGHT) // 2
+            self._cam_fx, self._cam_fy = float(self.camera_x), float(self.camera_y)
             return
 
         max_cam_x = max(0, self.game_map.width - WIDTH)
@@ -806,9 +813,10 @@ class Game:
             boss_rect = getattr(self.boss, "hurtbox", self.boss.rect)
             target_x = max(0.0, min(float(max_cam_x), float(boss_rect.centerx - WIDTH // 2)))
             target_y = max(0.0, min(float(max_cam_y), float(boss_rect.centery - HEIGHT // 2)))
-            lerp_k = min(1.0, raw_dt * 8.0)
+            lerp_k = 1.0 if raw_dt is None else min(1.0, raw_dt * 8.0)
             self.camera_x = int(round(self.camera_x + (target_x - self.camera_x) * lerp_k))
             self.camera_y = int(round(self.camera_y + (target_y - self.camera_y) * lerp_k))
+            self._cam_fx, self._cam_fy = float(self.camera_x), float(self.camera_y)
             return
 
         player_rect = getattr(self.player, "collision_rect", self.player.rect)
@@ -819,7 +827,15 @@ class Game:
             and not self.boss_defeated.get("sans", False)
         ):
             cam_x = max(2110, cam_x)
-        self.camera_x, self.camera_y = cam_x, cam_y
+
+        if raw_dt is None or not hasattr(self, "_cam_fx"):
+            self._cam_fx, self._cam_fy = float(cam_x), float(cam_y)
+        else:
+            # 指數平滑：跟幀率無關，離越遠移越快
+            self._cam_fx += (cam_x - self._cam_fx) * (1.0 - math.exp(-CAMERA_FOLLOW_X * raw_dt))
+            self._cam_fy += (cam_y - self._cam_fy) * (1.0 - math.exp(-CAMERA_FOLLOW_Y * raw_dt))
+        self.camera_x = int(round(self._cam_fx))
+        self.camera_y = int(round(self._cam_fy))
 
     def spawn_boss_victory_checkpoint(self, play_vfx=True):
         """
@@ -1225,7 +1241,7 @@ class Game:
             spawn_x = 96.0
             spawn_y = float(self.get_floor_y_at(spawn_x, default=640))
         elif self.map_name() == os.path.basename(MAIN_WORLD_PATH).lower():
-            spawn_x, spawn_y = MAIN_WORLD_SPAWN  # mid-air: player drops onto the floor below
+            spawn_x, spawn_y = self._main_world_spawn()
         else:
             spawn_x = 140.0
             spawn_y = float(self.get_floor_y_at(spawn_x, default=640))
@@ -1294,6 +1310,13 @@ class Game:
 
         self.setup_map_state()
         self.update_camera()
+
+    def _main_world_spawn(self):
+        """主世界出生點：物件圖層 start 的位置（腳底）；沒有就用預設 x 的地面。"""
+        if self.game_map.start_pos is not None:
+            return self.game_map.start_pos
+        x = MAIN_WORLD_FALLBACK_X
+        return x, float(self.get_floor_y_at(x, default=640))
 
     def handle_map_switch(self, trigger):
         """
@@ -2152,21 +2175,18 @@ class Game:
                 self.screen_shake_intensity = 7.0
                 self.audio.play_sfx("portal_warp")
 
-                spawn_x, spawn_y = MAIN_WORLD_SPAWN
                 target_trigger = MapTrigger(
                     rect=(0, 0, 0, 0),
                     target_map=MAIN_WORLD_PATH,
-                    spawn_pos=(spawn_x, spawn_y),
+                    spawn_pos=(MAIN_WORLD_FALLBACK_X, None),  # 下面會改成 start 的位置
                 )
                 change_map(
                     self,
                     target_trigger,
                     lambda path: GameMap(path, allow_placeholder=True),
                 )
-                if self.game_map.is_placeholder:
-                    # 暫代地圖跟 MAIN_WORLD_SPAWN 對不上：從左邊地板上方落下
-                    spawn_x = 140.0
-                    spawn_y = float(self.get_floor_y_at(spawn_x, default=640)) - 200.0
+                spawn_x, spawn_y = self._main_world_spawn()
+                spawn_y -= RIFT_ARRIVAL_DROP
                 self.setup_map_state()
                 # Position player in mid-air inside the lingering arrival rift to drop onto the floor!
                 self.player.ground_y = float(self.get_floor_y_at(spawn_x, default=640))
@@ -2181,7 +2201,7 @@ class Game:
                 self.vfx_group.add(
                     DimensionalRiftVFX(spawn_x, spawn_y - 10.0, duration=1.15, mode="arrival")
                 )
-                self.update_camera(raw_dt)
+                self.update_camera()   # 換地圖：直接對準，不從教學關滑過來
 
         elif self.rift_cutscene_stage == 4:
             # 4.30s .. 4.65s hold black with shrinking center star -> 4.65s .. 5.20s fade in & safe drop!

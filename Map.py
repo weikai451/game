@@ -7,6 +7,7 @@ from collision import CollisionSystem
 
 _MAP_TILE_CACHE = {}
 PORTAL_BOSSES = ("sans", "vergil")   # 傳送門 require_boss 可以填的值
+CAMERA_PLAYER_LINE = 3 / 4           # 鏡頭跟隨：玩家腳底在畫面高度的幾分之幾
 PLACEHOLDER_SIZE = (2560, 1280)      # 暫代地圖的寬、高
 PLACEHOLDER_FLOOR_Y = 1152           # 暫代地圖的地板 y
 _MAP_WARNED = set()   # 記住印過的 (地圖檔名, 訊息)
@@ -29,6 +30,10 @@ EXPECTED_LAYERS = {
         "enemies": (
             "在地板表面放點，屬性 enemy=slimer、patrol_range=90、is_outpost=true",
             "用 Main.py 寫死的小怪位置",
+        ),
+        "start": (
+            "在玩家出生的地板表面放一個點（不用填 Name 和屬性）",
+            "玩家出生在 x=100 的地面上",
         ),
     },
     "basement": {
@@ -235,6 +240,7 @@ class GameMap:
         self.chests_data = []
         self.zones_data = []
         self.enemies_data = []
+        self.start_pos = None   # 物件圖層 start：(x, 腳底 y)，玩家進主世界的位置
 
         self.collision_system = CollisionSystem(self)
         self.show_collision_debug = True
@@ -270,6 +276,8 @@ class GameMap:
             elif layer_name == "enemies":
                 for obj in layer:
                     self.enemies_data.append(self._extract_enemy_data(obj))
+            elif layer_name == "start":
+                self._extract_start(layer)
             elif layer_name != "checkpoints":
                 for obj in layer:
                     portal_data = self._extract_portal_data(obj)
@@ -430,6 +438,22 @@ class GameMap:
             )
 
         return {"chest_id": chest_id, "coins": coins, "rect": rect}
+
+    def _extract_start(self, layer):
+        """物件圖層 start：用第一個物件。點 = 腳底位置；矩形 = 底邊中央。"""
+        objs = list(layer)
+        if not objs:
+            return
+        if len(objs) > 1:
+            map_warn(
+                self.map_path,
+                f"物件圖層 start 有 {len(objs)} 個物件。請只留一個（玩家出生點）。"
+                f"目前用第一個（物件 id={getattr(objs[0], 'id', '?')}）。",
+            )
+        obj = objs[0]
+        w = getattr(obj, "width", 0) or 0
+        h = getattr(obj, "height", 0) or 0
+        self.start_pos = (float(obj.x + w / 2), float(obj.y + h))
 
     def _warn_placeholder(self, exc):
         name = os.path.basename(str(self.map_path))
@@ -904,7 +928,8 @@ class GameMap:
 
     def get_camera_offset(self, target_rect, screen_width, screen_height):
         camera_x = target_rect.centerx - screen_width // 2
-        camera_y = target_rect.centery - screen_height // 2
+        # 玩家腳底放在畫面高度的 CAMERA_PLAYER_LINE（3/4 = 由上往下第 3 條等分線）
+        camera_y = target_rect.bottom - round(screen_height * CAMERA_PLAYER_LINE)
 
         max_camera_x = max(0, self.width - screen_width)
         max_camera_y = max(0, self.height - screen_height)
