@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<map version="1.10" tiledversion="1.12.2" orientation="orthogonal" renderorder="right-down" width="400" height="190" tilewidth="16" tileheight="16" infinite="0" nextlayerid="58" nextobjectid="128">
+<map version="1.10" tiledversion="1.12.2" orientation="orthogonal" renderorder="right-down" width="400" height="190" tilewidth="16" tileheight="16" infinite="0" nextlayerid="58" nextobjectid="189">
  <imagelayer id="23" name="圖像圖層 4" offsetx="-48" offsety="2080">
   <image source="../Background/Gemini_Generated_Image_8oir3f8oir3f8oir.jpg" width="1680" height="713"/>
  </imagelayer>
@@ -115,9 +115,93 @@
     <property name="one_way" type="bool" value="true"/>
    </properties>
   </object>
-  <object id="74" x="320" y="1312" width="5872" height="144"/>
+  <object id="74" x="320" y="1312" width="2680" height="144"/>
+  <object id="142" x="3096" y="1312" width="204" height="144"/>
+  <object id="143" x="3444" y="1312" width="2748" height="144"/>
+  <object id="144" name="Well Lift 1" x="640" y="1280" width="96" height="16">
+   <properties>
+    <property name="lift" type="bool" value="true"/>
+    <property name="lift_speed" type="float" value="60"/>
+    <property name="lift_stops" value="1280,1200"/>
+    <property name="lift_wait" type="float" value="0.8"/>
+   </properties>
+  </object>
+  <object id="145" name="Well Lift 2" x="1072" y="1200" width="96" height="16">
+   <properties>
+    <property name="lift" type="bool" value="true"/>
+    <property name="lift_speed" type="float" value="80"/>
+    <property name="lift_stops" value="1200,1280"/>
+    <property name="lift_wait" type="float" value="0.5"/>
+   </properties>
+  </object>
+  <object id="146" name="Step" x="1360" y="1216" width="96" height="16">
+   <properties>
+    <property name="one_way" type="bool" value="true"/>
+   </properties>
+  </object>
+  <object id="147" name="Step" x="1480" y="1120" width="96" height="16">
+   <properties>
+    <property name="one_way" type="bool" value="true"/>
+   </properties>
+  </object>
+  <object id="148" name="Upper Walk" x="1600" y="1024" width="500" height="16">
+   <properties>
+    <property name="one_way" type="bool" value="true"/>
+   </properties>
+  </object>
+  <object id="149" name="Upper Walk" x="2420" y="1024" width="840" height="16">
+   <properties>
+    <property name="one_way" type="bool" value="true"/>
+   </properties>
+  </object>
+  <object id="150" name="Hidden Room Floor" x="2900" y="1600" width="300" height="16">
+   <properties>
+    <property name="one_way" type="bool" value="true"/>
+   </properties>
+  </object>
+  <object id="151" name="Hidden Room Wall" x="2884" y="1456" width="16" height="160"/>
+  <object id="152" name="Hidden Room Wall" x="3200" y="1456" width="16" height="160"/>
+  <object id="153" name="Crate" x="5560" y="1216" width="96" height="16">
+   <properties>
+    <property name="one_way" type="bool" value="true"/>
+   </properties>
+  </object>
+  <object id="154" name="Crate" x="5680" y="1120" width="96" height="16">
+   <properties>
+    <property name="one_way" type="bool" value="true"/>
+   </properties>
+  </object>
   <object id="75" x="6352" y="0" width="48" height="2880"/>
-  <object id="84" x="-80" y="2000" width="6256" height="144"/>
+  <object id="84" x="-80" y="2000" width="3720" height="144"/>
+  <object id="128" x="3784" y="2000" width="776" height="144"/>
+  <object id="129" x="4700" y="2000" width="1476" height="144"/>
+  <object id="130" name="Shelf" x="1520" y="1904" width="144" height="16">
+   <properties>
+    <property name="one_way" type="bool" value="true"/>
+   </properties>
+  </object>
+  <object id="131" name="Shelf" x="1520" y="1808" width="144" height="16">
+   <properties>
+    <property name="one_way" type="bool" value="true"/>
+   </properties>
+  </object>
+  <object id="132" name="Shelf" x="1520" y="1712" width="144" height="16">
+   <properties>
+    <property name="one_way" type="bool" value="true"/>
+   </properties>
+  </object>
+  <object id="133" name="Shelf" x="1520" y="1616" width="144" height="16">
+   <properties>
+    <property name="one_way" type="bool" value="true"/>
+   </properties>
+  </object>
+  <object id="134" name="Secret Room Floor" x="1664" y="1616" width="304" height="16"/>
+  <object id="135" name="Secret Room Wall" x="1952" y="1472" width="16" height="144"/>
+  <object id="136" name="Stepping Stone" x="4064" y="1904" width="96" height="16">
+   <properties>
+    <property name="one_way" type="bool" value="true"/>
+   </properties>
+  </object>
   <object id="85" x="336" y="624" width="5856" height="160"/>
   <object id="91" x="864" y="1872" width="96" height="128">
    <properties>
@@ -135,7 +219,7 @@
     <property name="target" value="boss3_arena.tmx"/>
    </properties>
   </object>
-  <object id="113" name="To Final Boss" x="4064" y="496" width="96" height="128">
+  <object id="113" name="To Final Boss" x="3200" y="496" width="96" height="128">
    <properties>
     <property name="require_boss" value="boss3"/>
     <property name="spawn_x" type="int" value="280"/>
@@ -146,7 +230,7 @@
   <object id="126" name="Left Lift" x="24" y="2000" width="288" height="16">
    <properties>
     <property name="lift" type="bool" value="true"/>
-    <property name="lift_stops" value="2000,1312,624"/>
+    <property name="lift_stops" value="2000,1312"/>
     <property name="lift_speed" type="float" value="200"/>
     <property name="lift_wait" type="float" value="1.5"/>
    </properties>
@@ -157,6 +241,11 @@
     <property name="lift_stops" value="2704,2000,1312,624"/>
     <property name="lift_speed" type="float" value="200"/>
     <property name="lift_wait" type="float" value="1.5"/>
+   </properties>
+  </object>
+  <object id="175" name="Orb Ledge" x="4980" y="400" width="140" height="16">
+   <properties>
+    <property name="one_way" type="bool" value="true"/>
    </properties>
   </object>
  </objectgroup>
@@ -198,7 +287,7 @@
     <property name="order" type="int" value="4"/>
    </properties>
   </object>
-  <object id="89" x="1152" y="1216" width="56" height="96">
+  <object id="89" x="450" y="1216" width="56" height="96">
    <properties>
     <property name="order" type="int" value="6"/>
    </properties>
@@ -208,12 +297,53 @@
     <property name="order" type="int" value="8"/>
    </properties>
   </object>
+  <object id="188" x="6060" y="528" width="56" height="96">
+   <properties>
+    <property name="order" type="int" value="9"/>
+   </properties>
+  </object>
  </objectgroup>
  <objectgroup id="54" name="chests">
   <object id="107" x="2240" y="1280" width="32" height="32">
    <properties>
     <property name="chest_id" value="3f"/>
     <property name="coins" type="int" value="10"/>
+   </properties>
+  </object>
+  <object id="140" name="Secret Chest" x="1840" y="1584" width="32" height="32">
+   <properties>
+    <property name="chest_id" value="f2_secret"/>
+    <property name="coins" type="int" value="50"/>
+   </properties>
+  </object>
+  <object id="167" name="Wall Chest" x="3215" y="992" width="32" height="32">
+   <properties>
+    <property name="chest_id" value="f3_wall"/>
+    <property name="coins" type="int" value="30"/>
+   </properties>
+  </object>
+  <object id="168" name="Hidden Chest" x="3120" y="1568" width="32" height="32">
+   <properties>
+    <property name="chest_id" value="f3_hidden"/>
+    <property name="coins" type="int" value="60"/>
+   </properties>
+  </object>
+  <object id="169" name="Crate Chest" x="5712" y="1088" width="32" height="32">
+   <properties>
+    <property name="chest_id" value="f3_crates"/>
+    <property name="coins" type="int" value="20"/>
+   </properties>
+  </object>
+  <object id="185" name="Orb Chest" x="5034" y="368" width="32" height="32">
+   <properties>
+    <property name="chest_id" value="f4_orb"/>
+    <property name="coins" type="int" value="40"/>
+   </properties>
+  </object>
+  <object id="186" name="Throne Chest" x="3600" y="592" width="32" height="32">
+   <properties>
+    <property name="chest_id" value="f4_throne"/>
+    <property name="coins" type="int" value="100"/>
    </properties>
   </object>
  </objectgroup>
@@ -225,20 +355,165 @@
     <property name="zone" value="door"/>
    </properties>
   </object>
-  <object id="110" x="5200" y="1968" width="32" height="32">
+  <object id="110" x="520" y="1968" width="32" height="32">
    <properties>
     <property name="flag" value="elevator_on"/>
     <property name="text" value="The elevator is on."/>
     <property name="zone" value="switch"/>
    </properties>
   </object>
-  <object id="117" name="Elevator" x="5360" y="1936" width="64" height="64">
+  <object id="117" name="Elevator" x="440" y="1936" width="64" height="64">
    <properties>
     <property name="locked_text" value="The elevator is off."/>
     <property name="requires" value="elevator_on"/>
     <property name="spawn_x" type="float" value="4180"/>
     <property name="spawn_y" type="float" value="2704"/>
     <property name="zone" value="elevator"/>
+   </properties>
+  </object>
+  <object id="137" name="Spikes" x="2600" y="1984" width="144" height="16">
+   <properties>
+    <property name="damage" type="int" value="10"/>
+    <property name="zone" value="spike"/>
+   </properties>
+  </object>
+  <object id="138" name="Spikes" x="4000" y="1984" width="224" height="16">
+   <properties>
+    <property name="damage" type="int" value="10"/>
+    <property name="zone" value="spike"/>
+   </properties>
+  </object>
+  <object id="139" name="Cracked Wall" x="1680" y="1472" width="48" height="144">
+   <properties>
+    <property name="hits" type="int" value="3"/>
+    <property name="zone" value="breakable"/>
+   </properties>
+  </object>
+  <object id="155" name="Spikes" x="600" y="1296" width="700" height="16">
+   <properties>
+    <property name="damage" type="int" value="10"/>
+    <property name="zone" value="spike"/>
+   </properties>
+  </object>
+  <object id="156" name="Crumble" x="856" y="1232" width="96" height="16">
+   <properties>
+    <property name="crumble_time" type="float" value="0.4"/>
+    <property name="respawn_time" type="float" value="2.5"/>
+    <property name="zone" value="crumble"/>
+   </properties>
+  </object>
+  <object id="157" name="Crumble" x="2140" y="1024" width="96" height="16">
+   <properties>
+    <property name="zone" value="crumble"/>
+   </properties>
+  </object>
+  <object id="158" name="Crumble" x="2280" y="1024" width="96" height="16">
+   <properties>
+    <property name="zone" value="crumble"/>
+   </properties>
+  </object>
+  <object id="159" name="Pendulum" x="2560" y="784" width="320" height="240">
+   <properties>
+    <property name="swing_time" type="float" value="2.2"/>
+    <property name="zone" value="pendulum"/>
+   </properties>
+  </object>
+  <object id="160" name="Rocks" x="2984" y="784" width="32" height="240">
+   <properties>
+    <property name="interval" type="float" value="1.6"/>
+    <property name="zone" value="rockfall"/>
+   </properties>
+  </object>
+  <object id="161" name="Cracked Wall" x="3150" y="880" width="48" height="144">
+   <properties>
+    <property name="hits" type="int" value="3"/>
+    <property name="zone" value="breakable"/>
+   </properties>
+  </object>
+  <object id="162" name="Spikes" x="2460" y="1296" width="260" height="16">
+   <properties>
+    <property name="damage" type="int" value="10"/>
+    <property name="zone" value="spike"/>
+   </properties>
+  </object>
+  <object id="163" name="Cracked Floor" x="3000" y="1312" width="96" height="144">
+   <properties>
+    <property name="hits" type="int" value="2"/>
+    <property name="zone" value="breakable"/>
+   </properties>
+  </object>
+  <object id="164" name="Rocks" x="3880" y="784" width="40" height="528">
+   <properties>
+    <property name="interval" type="float" value="2.0"/>
+    <property name="offset" type="float" value="0"/>
+    <property name="zone" value="rockfall"/>
+   </properties>
+  </object>
+  <object id="165" name="Rocks" x="4080" y="784" width="40" height="528">
+   <properties>
+    <property name="interval" type="float" value="2.0"/>
+    <property name="offset" type="float" value="1.0"/>
+    <property name="zone" value="rockfall"/>
+   </properties>
+  </object>
+  <object id="166" name="Big Pendulum" x="4440" y="784" width="360" height="528">
+   <properties>
+    <property name="swing_time" type="float" value="2.6"/>
+    <property name="zone" value="pendulum"/>
+   </properties>
+  </object>
+  <object id="176" name="Spikes" x="5500" y="608" width="350" height="16">
+   <properties>
+    <property name="damage" type="int" value="10"/>
+    <property name="zone" value="spike"/>
+   </properties>
+  </object>
+  <object id="177" name="Orb" x="5752" y="556">
+   <properties>
+    <property name="zone" value="pogo_orb"/>
+   </properties>
+   <point/>
+  </object>
+  <object id="178" name="Orb" x="5612" y="492">
+   <properties>
+    <property name="zone" value="pogo_orb"/>
+   </properties>
+   <point/>
+  </object>
+  <object id="179" name="Climb Orb" x="5270" y="540">
+   <properties>
+    <property name="zone" value="pogo_orb"/>
+   </properties>
+   <point/>
+  </object>
+  <object id="180" name="Climb Orb" x="5170" y="470">
+   <properties>
+    <property name="zone" value="pogo_orb"/>
+   </properties>
+   <point/>
+  </object>
+  <object id="181" name="Spikes" x="4600" y="608" width="360" height="16">
+   <properties>
+    <property name="damage" type="int" value="10"/>
+    <property name="zone" value="spike"/>
+   </properties>
+  </object>
+  <object id="182" name="Orb" x="4880" y="540">
+   <properties>
+    <property name="zone" value="pogo_orb"/>
+   </properties>
+   <point/>
+  </object>
+  <object id="183" name="Orb" x="4720" y="470">
+   <properties>
+    <property name="zone" value="pogo_orb"/>
+   </properties>
+   <point/>
+  </object>
+  <object id="184" name="Pendulum" x="4640" y="180" width="300" height="290">
+   <properties>
+    <property name="swing_time" type="float" value="2.4"/>
+    <property name="zone" value="pendulum"/>
    </properties>
   </object>
  </objectgroup>
@@ -271,6 +546,12 @@
    <properties>
     <property name="npc_id" value="guard"/>
     <property name="type" value="talk"/>
+   </properties>
+  </object>
+  <object id="187" name="Merchant" x="3900" y="560" width="40" height="64">
+   <properties>
+    <property name="npc_id" value="merchant"/>
+    <property name="type" value="shop"/>
    </properties>
   </object>
  </objectgroup>
@@ -325,6 +606,48 @@
    </properties>
   </object>
   <object id="125" name="Slime" x="3160" y="1920" width="80" height="80">
+   <properties>
+    <property name="enemy" value="slimer"/>
+    <property name="is_outpost" type="bool" value="false"/>
+    <property name="patrol_range" type="int" value="90"/>
+   </properties>
+  </object>
+  <object id="141" name="Slime" x="4400" y="1920" width="80" height="80">
+   <properties>
+    <property name="enemy" value="slimer"/>
+    <property name="is_outpost" type="bool" value="false"/>
+    <property name="patrol_range" type="int" value="90"/>
+   </properties>
+  </object>
+  <object id="170" name="Slime" x="1700" y="1232" width="80" height="80">
+   <properties>
+    <property name="enemy" value="slimer"/>
+    <property name="is_outpost" type="bool" value="false"/>
+    <property name="patrol_range" type="int" value="90"/>
+   </properties>
+  </object>
+  <object id="171" name="Slime" x="1800" y="944" width="80" height="80">
+   <properties>
+    <property name="enemy" value="slimer"/>
+    <property name="is_outpost" type="bool" value="false"/>
+    <property name="patrol_range" type="int" value="80"/>
+   </properties>
+  </object>
+  <object id="172" name="Pogo Slime" x="2550" y="1232" width="80" height="80">
+   <properties>
+    <property name="enemy" value="slimer"/>
+    <property name="is_outpost" type="bool" value="false"/>
+    <property name="patrol_range" type="int" value="60"/>
+   </properties>
+  </object>
+  <object id="173" name="Slime" x="3700" y="1232" width="80" height="80">
+   <properties>
+    <property name="enemy" value="slimer"/>
+    <property name="is_outpost" type="bool" value="false"/>
+    <property name="patrol_range" type="int" value="90"/>
+   </properties>
+  </object>
+  <object id="174" name="Slime" x="4250" y="1232" width="80" height="80">
    <properties>
     <property name="enemy" value="slimer"/>
     <property name="is_outpost" type="bool" value="false"/>

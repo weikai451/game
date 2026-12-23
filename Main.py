@@ -31,12 +31,12 @@ from transition_system import (
 )
 from checkpoint import load_checkpoints, Checkpoint
 from menu import Menu, MainMenu
-from tutorial_system import GuidedTutorialManager
+from tutorial_system import GuidedTutorialManager, PogoTargetOrb
 from dialogue_system import DialogueBox
 from npc import NPC, NPC_DIALOGUE
 from shop import Shop, apply_saved_upgrades
 from pickups import spawn_coin_burst, update_coins
-from world_objects import Chest, Zone, Lift
+from world_objects import Chest, Zone, Lift, CrumblePlatform, Pendulum, Rockfall
 import Player
 from lighting import FlashlightOverlay
 from minimap import Minimap
@@ -88,6 +88,13 @@ CAMERA_FOLLOW_X = 10.0
 CAMERA_FOLLOW_Y = 6.0
 
 SPIKE_BOUNCE = 480.0      # 踩到尖刺往上彈的速度 (px/s)
+PENDULUM_KNOCKBACK = 420.0   # 被擺錘打到往旁邊飛的速度 (px/s)
+PENDULUM_BOUNCE = 300.0      # 被擺錘打到往上彈的速度 (px/s)
+ROCK_KNOCKBACK = 260.0       # 被落石砸到往旁邊飛的速度 (px/s)
+ROCK_BOUNCE = 220.0          # 被落石砸到往上彈的速度 (px/s)
+FALL_DAMAGE_HEIGHT = 600.0   # 落差超過這個高度 (px) 落地就扣血（約一層樓）
+FALL_DAMAGE_PER_STEP = 10    # 每 FALL_DAMAGE_HEIGHT 扣幾滴血
+FALL_TELEPORT_JUMP = 200.0   # 一幀位置跳超過這麼多 = 傳送 / 換圖 / 重生，不算墜落
 ZONE_MSG_TIME = 2.0   # 門、開關的提示文字顯示幾秒
 
 
@@ -245,6 +252,12 @@ class Game:
         self._chest_owner = {}       # chest_id -> 地圖檔名，用來檢查重複
         self.zones = []
         self.lifts = []
+        self.crumbles = []
+        self.pendulums = []
+        self.rockfalls = []
+        self.pogo_orbs = []
+        self._fall_peak_y = None      # 這次在空中的最高點（y 越小越高）
+        self._fall_last_y = None
         self.opened_doors = set()    # 打開過的門，死亡重生不清除，開新遊戲才清除
         self.zone_msg = ""           # 畫面上方的提示文字（門鎖住、開關啟動）
         self.zone_msg_timer = 0.0
@@ -585,6 +598,9 @@ class Game:
             if getattr(mob, "hp", 0) > 0:
                 self.enemies.add(mob)
                 self.all_sprites.add(mob)
+        for orb in getattr(self, "pogo_orbs", []):    # 地圖上的下劈水晶球（zones 的 pogo_orb）
+            self.enemies.add(orb)
+            self.all_sprites.add(orb)
 
     def spawn_boss(self, boss_cls=Sans, floor_y=None, start_x=1520):
         """Spawn the specified Boss class (Sans for Level 1, Vergil for Level 2) with map collision binding."""
@@ -1009,8 +1025,34 @@ class Game:
             Lift(d["rect"], d["stops"], d["speed"], d["wait"])
             for d in getattr(self.game_map, "lifts_data", [])
         ]
+        # 崩塌平台：先拿掉上一輪放進去的，再全部重建（重生、換圖都會復原）
+        for c in self.crumbles:
+            self._set_platform(c.rect, False)
+        self.crumbles = [
+            CrumblePlatform(d) for d in self.game_map.zones_data if d["zone"] == "crumble"
+        ]
+        for c in self.crumbles:
+            self._set_platform(c.rect, True)
+        self.pendulums = [
+            Pendulum(d) for d in self.game_map.zones_data if d["zone"] == "pendulum"
+        ]
+        self.rockfalls = [
+            Rockfall(d) for d in self.game_map.zones_data if d["zone"] == "rockfall"
+        ]
+        # 下劈水晶球：放進 enemies 才打得到、彈得起來（教學關不用，它有自己的）
+        old_orbs = self.pogo_orbs
+        self.pogo_orbs = [
+            PogoTargetOrb(d["rect"].centerx, d["rect"].centery)
+            for d in self.game_map.zones_data if d["zone"] == "pogo_orb"
+        ]
+        if (self.pogo_orbs or old_orbs) and not self.is_tutorial:
+            for orb in old_orbs:
+                orb.kill()
+            self._rebuild_sprite_groups()
         self.zone_msg_timer = 0.0
         self._update_zone_walls()
+        self._fall_peak_y = None
+        self._fall_last_y = None
 
     def _update_lifts(self, dt):
         """移動升降平台；站在上面的玩家跟著一起移動。"""
@@ -1032,10 +1074,34 @@ class Game:
                     player.pos_x = max(lift.rect.left + half, min(lift.rect.right - half, player.pos_x))
                 player.sync_boxes()
 
+    def _set_platform(self, rect, on):
+        """把 rect 放進 / 拿出 game_map.platforms（用 is 比對，不會刪到一樣大小的別的平台）。"""
+        plats = self.game_map.platforms
+        idx = next((i for i, p in enumerate(plats) if p is rect), None)
+        if on and idx is None:
+            plats.append(rect)
+        elif not on and idx is not None:
+            del plats[idx]
+
+    def _update_crumbles(self, dt):
+        """崩塌平台：站上去會搖、碎掉；時間到長回來。"""
+        pr = self.player.collision_rect
+        for c in self.crumbles:
+            event = c.update(dt, pr, self.player.on_ground)
+            if event == "shake":
+                self.audio.play_sfx("land")
+            elif event == "broke":
+                self._set_platform(c.rect, False)
+                self.audio.play_sfx("jce_shatter")
+            elif event == "back":
+                self._set_platform(c.rect, True)
+
     def _build_zones(self):
         """Create Zone objects from the current map's Tiled 'zones' object layer."""
         zones = []
         for data in self.game_map.zones_data:
+            if data["zone"] in ("crumble", "pendulum", "rockfall", "pogo_orb"):   # 另外處理（self.crumbles 等）
+                continue
             zone_key = f"{self.map_name()}:{data['id']}"
             zones.append(Zone(data, zone_key, opened=zone_key in self.opened_doors))
         return zones
@@ -1101,18 +1167,53 @@ class Game:
                 else:
                     self.audio.play_sfx("hit")
 
+    def _check_fall_damage(self):
+        """從一層樓以上（FALL_DAMAGE_HEIGHT）掉下來落地就扣血；傳送、換圖、重生不算。"""
+        p = self.player
+        y = p.pos_y
+        last = self._fall_last_y
+        self._fall_last_y = y
+        if last is None or abs(y - last) > FALL_TELEPORT_JUMP or p.is_teleporting or p.player_hp <= 0:
+            self._fall_peak_y = None if p.on_ground else y
+            return
+        if not p.on_ground:
+            self._fall_peak_y = y if self._fall_peak_y is None else min(self._fall_peak_y, y)
+            return
+        if self._fall_peak_y is None:
+            return
+        drop = y - self._fall_peak_y
+        self._fall_peak_y = None
+        if drop < FALL_DAMAGE_HEIGHT:
+            return
+        damage = FALL_DAMAGE_PER_STEP * int(drop // FALL_DAMAGE_HEIGHT)
+        if not p.god_mode:
+            p.player_hp = max(0, p.player_hp - damage)
+            p.status_text = f"-{damage} HP"
+            self.audio.play_sfx("player_death" if p.player_hp <= 0 else "player_hurt")
+        p.status_timer = 0.6
+        p.invincible_timer = max(p.invincible_timer, PLAYER_IFRAME_DURATION)
+        self.screen_shake_timer = 0.2
+        self.screen_shake_intensity = 5.0
+        print(f"[Fall] dropped {drop:.0f}px -> -{damage} HP")
+
     def _hurt_by_spike(self, zone):
-        """碰到尖刺：扣血、往上彈、無敵 0.6 秒；格擋擋不住。"""
+        """碰到尖刺：扣血、往上彈。"""
+        self._hurt_by_trap(zone.damage)
+
+    def _hurt_by_trap(self, damage, push_x=0.0, bounce=SPIKE_BOUNCE):
+        """尖刺、擺錘、落石：扣血、彈開、無敵 0.6 秒；格擋擋不住。"""
         p = self.player
         if p.invincible_timer > 0.0 or p.is_teleporting or p.player_hp <= 0:
             return
         if not p.god_mode:
-            p.player_hp = max(0, p.player_hp - zone.damage)
-            p.status_text = f"-{zone.damage} HP"
+            p.player_hp = max(0, p.player_hp - damage)
+            p.status_text = f"-{damage} HP"
             self.audio.play_sfx("player_death" if p.player_hp <= 0 else "player_hurt")
         p.status_timer = 0.6
         p.invincible_timer = PLAYER_IFRAME_DURATION
-        p.velocity_y = -SPIKE_BOUNCE
+        p.velocity_y = -bounce
+        if push_x:
+            p.knockback_vel_x = push_x
         p.on_ground = False
         p.is_jumping = True
 
@@ -2461,6 +2562,25 @@ class Game:
 
         # 4b. 升降平台（先動平台，玩家再照常落地在平台上）
         self._update_lifts(scaled_dt)
+        # 4c. 崩塌平台
+        self._update_crumbles(scaled_dt)
+        # 4d. 擺錘
+        for pend in self.pendulums:
+            pend.update(scaled_dt)
+            if pend.hit_rect.colliderect(self.player.hurtbox):
+                self._hurt_by_trap(pend.damage, pend.swing_dir * PENDULUM_KNOCKBACK, PENDULUM_BOUNCE)
+        # 4e. 落石
+        hurt = self.player.hurtbox
+        for rf in self.rockfalls:
+            if rf.update(scaled_dt) == "crash":
+                if abs(rf.rect.centerx - self.player.pos_x) < 700 and abs(rf.rect.bottom - self.player.pos_y) < 400:
+                    self.audio.play_sfx("land")
+            elif rf.dangerous and rf.rock.colliderect(hurt):
+                push = 1 if self.player.pos_x >= rf.rock.centerx else -1
+                self._hurt_by_trap(rf.damage, push * ROCK_KNOCKBACK, ROCK_BOUNCE)
+        # 4f. 下劈水晶球（上下浮動）
+        for orb in self.pogo_orbs:
+            orb.update(scaled_dt)
 
         # 5. Update Player (lock player controls during Boss INTRO cutscene or Pre-Boss Dialogue)
         if self.dialogue_box.active:
@@ -2484,6 +2604,9 @@ class Game:
                 vfx_group=self.vfx_group,
                 map_width=self.game_map.width,
             )
+
+        # 5b. 墜落傷害
+        self._check_fall_damage()
 
         # 6. Update Checkpoints & Portals interaction zones
         self.update_checkpoints_and_portals(raw_dt)
@@ -2720,6 +2843,12 @@ class Game:
                 zone.draw(
                     self.world_surface, self.camera_x, self.camera_y, self.font_prompt
                 )
+            for c in self.crumbles:
+                c.draw(self.world_surface, self.camera_x, self.camera_y)
+            for pend in self.pendulums:
+                pend.draw(self.world_surface, self.camera_x, self.camera_y)
+            for rf in self.rockfalls:
+                rf.draw(self.world_surface, self.camera_x, self.camera_y)
             show_npc_prompt = not self.dialogue_box.active and self._can_talk_to_npcs()
             for npc in self.npcs:
                 npc.draw(
@@ -2911,7 +3040,8 @@ class Game:
             # Top-right minimap (HUD layer: not zoomed, not darkened); hidden in boss arenas & boss intro
             if not self.is_boss_arena() and not self.is_boss_intro_active():
                 self.minimap.draw(
-                    self.screen, self.game_map, self.player, self.camera_x, self.camera_y
+                    self.screen, self.game_map, self.player, self.camera_x, self.camera_y,
+                    lifts=self.lifts, crumbles=self.crumbles,
                 )
 
             if self.tutorial_manager is not None:

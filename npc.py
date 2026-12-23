@@ -62,7 +62,7 @@ NPC_DIALOGUE = {
         ]),
         (lambda f: f["has_flashlight"], [
             "* You got the flashlight! You can go to the basement now.",
-            "* Turn on the switch on the right, then take the elevator.",
+            "* Turn on the switch by the elevator, then go down.",
         ]),
         (None, [
             "* A strong swordsman waits behind this door.",

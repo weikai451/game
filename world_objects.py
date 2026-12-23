@@ -1,3 +1,4 @@
+import math
 import random
 import pygame
 from VFX import draw_floating_prompt_box
@@ -347,6 +348,230 @@ class Zone:
             pygame.draw.rect(
                 screen, color, self.interaction_rect.move(-camera_x, -camera_y), 1
             )
+
+
+CRUMBLE_WOOD = (128, 92, 58)
+CRUMBLE_DARK = (80, 56, 36)
+
+
+class CrumblePlatform:
+    """
+    zones 的 zone=crumble：單向平台。玩家站上去 crumble_time 秒後碎掉，
+    respawn_time 秒後長回來（玩家擋在那裡就等他離開）。
+    rect 會放進 game_map.platforms；碎掉時由 Main 拿掉、長回來再放回去。
+    """
+
+    def __init__(self, data):
+        self.rect = pygame.Rect(data["rect"])
+        self.crumble_time = data.get("crumble_time", 0.5)
+        self.respawn_time = data.get("respawn_time", 3.0)
+        self.state = "solid"          # solid / shaking / broken
+        self.timer = 0.0
+        self.debris = []              # [x, y, vx, vy, size]
+
+    def update(self, dt, player_rect, on_ground):
+        """回傳 'shake'（開始搖）、'broke'（碎了）、'back'（長回來）或 None。"""
+        if self.debris:
+            for d in self.debris:
+                d[3] += 900.0 * dt
+                d[0] += d[2] * dt
+                d[1] += d[3] * dt
+            self.debris = [d for d in self.debris if d[1] < self.rect.bottom + 400]
+        if self.state == "solid":
+            standing = (
+                on_ground
+                and abs(player_rect.bottom - self.rect.top) <= 2
+                and player_rect.right > self.rect.left
+                and player_rect.left < self.rect.right
+            )
+            if standing:
+                self.state = "shaking"
+                self.timer = self.crumble_time
+                return "shake"
+        elif self.state == "shaking":
+            self.timer -= dt
+            if self.timer <= 0.0:
+                self.state = "broken"
+                self.timer = self.respawn_time
+                self.debris = [
+                    [random.uniform(self.rect.left, self.rect.right), float(self.rect.top),
+                     random.uniform(-60, 60), random.uniform(-120, 0), random.choice((4, 6, 8))]
+                    for _ in range(max(6, self.rect.width // 12))
+                ]
+                return "broke"
+        else:
+            self.timer -= dt
+            if self.timer <= 0.0 and not self.rect.colliderect(player_rect):
+                self.state = "solid"
+                return "back"
+        return None
+
+    def draw(self, screen, camera_x, camera_y):
+        for x, y, _vx, _vy, size in self.debris:
+            pygame.draw.rect(screen, CRUMBLE_WOOD, (int(x - camera_x), int(y - camera_y), size, size))
+        r = self.rect.move(-camera_x, -camera_y)
+        if self.state == "broken":
+            for x in range(r.left, r.right, 12):          # 淡淡的虛線：之後會長回來
+                pygame.draw.line(screen, CRUMBLE_DARK, (x, r.top), (min(x + 5, r.right), r.top), 1)
+            return
+        if self.state == "shaking":
+            r = r.move(random.choice((-2, 0, 2)), random.choice((0, 1)))
+        pygame.draw.rect(screen, CRUMBLE_WOOD, r)
+        for x in range(r.left + 16, r.right, 16):          # 木板縫
+            pygame.draw.line(screen, CRUMBLE_DARK, (x, r.top), (x, r.bottom - 1), 1)
+        if self.state == "shaking":                         # 搖晃時出現裂痕
+            for x in range(r.left + 8, r.right - 4, 24):
+                pygame.draw.lines(screen, OUTLINE, False, [(x, r.top), (x + 4, r.centery), (x - 2, r.bottom - 1)], 1)
+        pygame.draw.rect(screen, OUTLINE, r, 1)
+
+
+PENDULUM_ROD = (64, 60, 72)
+
+
+class Pendulum:
+    """
+    zones 的 zone=pendulum：矩形就是擺錘掃過的範圍。
+    吊點在矩形上緣中央，擺長＝矩形高，左右擺幅＝矩形寬（最多 80 度）。
+    """
+
+    BLADE_R = 18
+
+    def __init__(self, data):
+        r = pygame.Rect(data["rect"])
+        self.rect = r
+        self.pivot = (r.centerx, r.top)
+        self.length = max(24, r.height - self.BLADE_R)
+        reach = max(0.0, r.width / 2 - self.BLADE_R)
+        self.max_angle = min(math.asin(min(1.0, reach / self.length)), math.radians(80))
+        self.period = data.get("swing_time", 2.0)
+        self.damage = data.get("damage", 10)
+        self.t = data.get("offset", 0.0)
+        self.hit_rect = pygame.Rect(0, 0, self.BLADE_R * 2 - 6, self.BLADE_R * 2 - 6)
+        self._place()
+
+    def _place(self):
+        phase = 2.0 * math.pi * self.t / self.period
+        self.angle = self.max_angle * math.sin(phase)
+        self.swing_dir = 1 if math.cos(phase) >= 0 else -1     # 現在往右(1)還是往左(-1)擺
+        self.blade = (
+            self.pivot[0] + self.length * math.sin(self.angle),
+            self.pivot[1] + self.length * math.cos(self.angle),
+        )
+        self.hit_rect.center = (round(self.blade[0]), round(self.blade[1]))
+
+    def update(self, dt):
+        self.t += dt
+        self._place()
+
+    def draw(self, screen, camera_x, camera_y):
+        px, py = self.pivot[0] - camera_x, self.pivot[1] - camera_y
+        bx, by = round(self.blade[0] - camera_x), round(self.blade[1] - camera_y)
+        pygame.draw.line(screen, OUTLINE, (px, py), (bx, by), 5)
+        pygame.draw.line(screen, PENDULUM_ROD, (px, py), (bx, by), 3)
+        pygame.draw.circle(screen, OUTLINE, (px, py), 5)
+        for i in range(8):                                   # 刀刃上的尖齒
+            a = i * math.pi / 4 + self.angle
+            tip = (bx + math.cos(a) * (self.BLADE_R + 6), by + math.sin(a) * (self.BLADE_R + 6))
+            side1 = (bx + math.cos(a - 0.3) * self.BLADE_R, by + math.sin(a - 0.3) * self.BLADE_R)
+            side2 = (bx + math.cos(a + 0.3) * self.BLADE_R, by + math.sin(a + 0.3) * self.BLADE_R)
+            pygame.draw.polygon(screen, SPIKE_METAL, [tip, side1, side2])
+        pygame.draw.circle(screen, SPIKE_METAL, (bx, by), self.BLADE_R)
+        pygame.draw.circle(screen, SPIKE_DARK, (bx, by), self.BLADE_R - 7)
+        pygame.draw.circle(screen, OUTLINE, (bx, by), self.BLADE_R, 2)
+
+
+ROCK = (112, 104, 118)
+ROCK_DARK = (70, 64, 78)
+
+
+class Rockfall:
+    """
+    zones 的 zone=rockfall：矩形上緣＝落石出現的天花板，下緣＝砸到的地板。
+    警告（搖晃＋地上影子）→ 掉落 → 砸碎 → 等 interval 秒 → 再一顆。
+    """
+
+    WARN_TIME = 0.6
+    GRAVITY = 1500.0
+
+    def __init__(self, data):
+        self.rect = pygame.Rect(data["rect"])
+        size = max(16, min(40, self.rect.width))
+        self.rock = pygame.Rect(0, 0, size, size)
+        self.interval = data.get("interval", 2.0)
+        self.damage = data.get("damage", 10)
+        self.timer = max(0.0, data.get("offset", 0.0))   # 第一顆前等多久
+        self.state = "wait"            # wait / warn / fall
+        self.y = 0.0
+        self.vy = 0.0
+        self.debris = []               # [x, y, vx, vy, size]
+        self.pebbles = []              # 警告時從天花板掉的小碎石 [x, y, vy]
+
+    @property
+    def dangerous(self):
+        return self.state == "fall"
+
+    def update(self, dt):
+        """回傳 'crash'（這幀砸到地板）或 None。"""
+        for d in self.debris:
+            d[3] += self.GRAVITY * dt
+            d[0] += d[2] * dt
+            d[1] = min(d[1] + d[3] * dt, self.rect.bottom - d[4])
+        self.debris = [d for d in self.debris if d[3] < 1400]   # 落地後一陣子就消失
+        for p in self.pebbles:
+            p[2] += self.GRAVITY * dt
+            p[1] += p[2] * dt
+        self.pebbles = [p for p in self.pebbles if p[1] < self.rect.bottom]
+
+        if self.state == "wait":
+            self.timer -= dt
+            if self.timer <= 0.0:
+                self.state = "warn"
+                self.timer = self.WARN_TIME
+                self.rock.midtop = (self.rect.centerx, self.rect.top)
+                self.y = float(self.rock.top)
+                self.vy = 0.0
+        elif self.state == "warn":
+            self.timer -= dt
+            if random.random() < 0.3:
+                self.pebbles.append([random.uniform(self.rock.left, self.rock.right), float(self.rock.bottom), 0.0])
+            if self.timer <= 0.0:
+                self.state = "fall"
+        else:
+            self.vy += self.GRAVITY * dt
+            self.y += self.vy * dt
+            self.rock.top = round(self.y)
+            if self.rock.bottom >= self.rect.bottom:
+                self.rock.bottom = self.rect.bottom
+                self.state = "wait"
+                self.timer = self.interval
+                self.debris = [
+                    [random.uniform(self.rock.left, self.rock.right), float(self.rock.centery),
+                     random.uniform(-140, 140), random.uniform(-360, -120), random.choice((4, 6, 8))]
+                    for _ in range(10)
+                ]
+                return "crash"
+        return None
+
+    def draw(self, screen, camera_x, camera_y):
+        if self.state in ("warn", "fall"):
+            # 地上的影子：石頭越近越大
+            near = (self.rock.bottom - self.rect.top) / max(1, self.rect.height)
+            w = int(self.rock.width * (0.6 + 0.6 * near))
+            shadow = pygame.Rect(0, 0, w, 6)
+            shadow.midbottom = (self.rect.centerx - camera_x, self.rect.bottom - camera_y)
+            pygame.draw.ellipse(screen, OUTLINE, shadow)
+            r = self.rock.move(-camera_x, -camera_y)
+            if self.state == "warn":
+                r = r.move(random.choice((-2, 0, 2)), 0)
+            pts = [(r.left + 6, r.top), (r.right - 4, r.top + 2), (r.right, r.centery),
+                   (r.right - 6, r.bottom), (r.left + 3, r.bottom - 2), (r.left, r.centery - 4)]
+            pygame.draw.polygon(screen, ROCK, pts)
+            pygame.draw.line(screen, ROCK_DARK, (r.left + 8, r.centery), (r.centerx + 4, r.bottom - 6), 2)
+            pygame.draw.polygon(screen, OUTLINE, pts, 2)
+        for x, y, _vy in self.pebbles:
+            pygame.draw.rect(screen, ROCK, (int(x - camera_x), int(y - camera_y), 3, 3))
+        for x, y, _vx, _vy, size in self.debris:
+            pygame.draw.rect(screen, ROCK_DARK, (int(x - camera_x), int(y - camera_y), size, size))
 
 
 class Lift:

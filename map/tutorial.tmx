@@ -35,17 +35,7 @@
   <object id="7" x="1010" y="640" width="750" height="128"/>
   <object id="8" x="1760" y="728" width="360" height="40"/>
   <object id="9" x="2120" y="544" width="2744" height="224"/>
-  <object id="10" x="2320" y="448" width="160" height="16">
-   <properties>
-    <property name="one_way" type="bool" value="true"/>
-   </properties>
-  </object>
   <object id="12" x="2950" y="404" width="380" height="72"/>
-  <object id="11" x="3720" y="448" width="200" height="16">
-   <properties>
-    <property name="one_way" type="bool" value="true"/>
-   </properties>
-  </object>
   <object id="16" x="4620" y="400" width="96" height="144">
    <properties>
     <property name="spawn_x" type="int" value="140"/>

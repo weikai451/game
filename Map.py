@@ -646,11 +646,11 @@ class GameMap:
             return str(props.get(key) or "").strip()
 
         kind = text_prop("zone").lower()
-        if kind not in ("flag", "dark_wall", "door", "switch", "elevator", "spike", "breakable"):
+        if kind not in ("flag", "dark_wall", "door", "switch", "elevator", "spike", "breakable", "crumble", "pendulum", "rockfall", "pogo_orb"):
             map_warn(
                 self.map_path,
                 f"圖層 zones 的物件 id={obj_id} 的 zone='{kind}' 不認得。"
-                f"請改成 zone=flag、dark_wall、door、switch、elevator、spike 或 breakable（string）。目前略過這個物件。",
+                f"請改成 zone=flag、dark_wall、door、switch、elevator、spike、breakable、crumble、pendulum、rockfall 或 pogo_orb（string）。目前略過這個物件。",
             )
             return None
         label = f"圖層 zones 的 {kind}（物件 id={obj_id}）"
@@ -703,7 +703,10 @@ class GameMap:
 
         w = round(getattr(obj, "width", 0) or 0)
         h = round(getattr(obj, "height", 0) or 0)
-        if w <= 0 or h <= 0:
+        if (w <= 0 or h <= 0) and kind == "pogo_orb":     # 水晶球用點就好：點＝球的中心
+            rect = pygame.Rect(0, 0, 48, 48)
+            rect.center = (round(obj.x), round(obj.y))
+        elif w <= 0 or h <= 0:
             rect = pygame.Rect(0, 0, 64, 64)
             rect.midbottom = (round(obj.x), round(obj.y))
             map_warn(
@@ -742,6 +745,17 @@ class GameMap:
         except (TypeError, ValueError):
             hits = 3
 
+        def seconds(key, default):                  # 崩塌平台的秒數；沒填或填錯用預設
+            try:
+                return max(0.05, float(props.get(key, default)))
+            except (TypeError, ValueError):
+                return default
+
+        try:
+            offset = float(props.get("offset", 0.0))   # 擺錘 / 落石錯開的秒數
+        except (TypeError, ValueError):
+            offset = 0.0
+
         return {
             "id": obj_id,
             "zone": kind,
@@ -749,6 +763,11 @@ class GameMap:
             "spawn": spawn,
             "damage": damage,
             "hits": hits,
+            "crumble_time": seconds("crumble_time", 0.5),
+            "respawn_time": seconds("respawn_time", 3.0),
+            "swing_time": seconds("swing_time", 2.0),
+            "interval": seconds("interval", 2.0),
+            "offset": offset,
             "flag": flag,
             "requires": requires,
             "locked_text": locked_text,

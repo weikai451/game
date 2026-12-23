@@ -7,7 +7,7 @@ from Settings import WIDTH, get_pixel_font
 MINIMAP_W, MINIMAP_H = 220, 150      # 小地圖框大小 (px)
 MINIMAP_MARGIN = 16                  # 距離畫面右上角的邊距
 MINIMAP_MAX_FIT_SCALE = 0.15         # 整張放得下時最多放大到這個比例
-MINIMAP_SCROLL_SCALE = 0.06          # 放不下時固定比例，以玩家為中心捲動
+MINIMAP_SCROLL_SCALE = 0.02          # 放不下時固定比例，以玩家為中心捲動
 MINIMAP_FOG_REVEAL_RADIUS = 260      # 地下室迷霧：玩家周圍揭開的半徑 (世界 px)
 MINIMAP_LABEL_FONT_SIZE = 12
 
@@ -15,6 +15,7 @@ COLOR_BG = (10, 12, 22, 170)
 COLOR_BORDER = (150, 160, 190)
 COLOR_SOLID = (88, 104, 140)
 COLOR_PLATFORM = (80, 220, 235)
+COLOR_LIFT = (255, 170, 60)          # 升降平台（每幀照目前位置畫）
 COLOR_SLOPE = (88, 104, 140)
 COLOR_PORTAL = (235, 70, 220)
 COLOR_VIEW = (215, 220, 235)
@@ -42,7 +43,7 @@ class Minimap:
         self.visible = not self.visible
 
     # ------------------------------------------------------------------
-    def _rebuild(self, game_map):
+    def _rebuild(self, game_map, lifts=(), crumbles=()):
         """換地圖時才執行：預先畫好整張地形圖並快取。"""
         self._map_ref = game_map
         mw = max(1, int(getattr(game_map, "width", 1)))
@@ -66,7 +67,11 @@ class Minimap:
             pts = [(int(x * s), int(y * s)) for x, y in poly]
             if len(pts) >= 3:
                 pygame.draw.polygon(terrain, COLOR_SLOPE, pts)
+        # 升降平台會動、崩塌平台會消失：都不畫進快取，draw 時另外畫
+        moving = {id(o.rect) for o in list(lifts) + list(crumbles)}
         for r in getattr(game_map, "platforms", []):
+            if id(r) in moving:
+                continue
             sr = scaled(r)
             pygame.draw.line(terrain, COLOR_PLATFORM, sr.topleft, (sr.right - 1, sr.top), 1)
         for portal in getattr(game_map, "portals", []):
@@ -93,11 +98,11 @@ class Minimap:
             self._fog = fog
 
     # ------------------------------------------------------------------
-    def draw(self, screen, game_map, player, camera_x, camera_y):
+    def draw(self, screen, game_map, player, camera_x, camera_y, lifts=(), crumbles=()):
         if not self.visible or game_map is None:
             return
         if game_map is not self._map_ref:
-            self._rebuild(game_map)
+            self._rebuild(game_map, lifts, crumbles)
 
         s = self._scale
         prect = getattr(player, "collision_rect", None) or player.rect
@@ -125,6 +130,16 @@ class Minimap:
         old_clip = screen.get_clip()
         screen.set_clip(frame)
         screen.blit(self._terrain, (ox, oy))
+        for lift in lifts:                   # 升降平台：照現在的位置畫，會跟著上下移動
+            r = lift.rect
+            x, y = ox + int(r.x * s), oy + int(r.y * s)
+            pygame.draw.line(screen, COLOR_LIFT, (x, y), (x + max(2, round(r.w * s)) - 1, y), 2)
+        for c in crumbles:                   # 崩塌平台：碎掉時不畫，長回來再出現
+            if c.state == "broken":
+                continue
+            r = c.rect
+            x, y = ox + int(r.x * s), oy + int(r.y * s)
+            pygame.draw.line(screen, COLOR_PLATFORM, (x, y), (x + max(1, round(r.w * s)) - 1, y), 1)
         if self._fog is not None:
             screen.blit(self._fog, (ox, oy))
 
