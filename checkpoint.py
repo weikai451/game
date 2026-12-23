@@ -15,12 +15,17 @@ class Checkpoint:
     - 玩家按下 E 鍵時：記錄重生點、回滿玩家血量、重置關卡敵人/Boss，並短暫顯示 `已保存並回滿血量！`
     """
 
-    def __init__(self, order, rect, name=""):
+    def __init__(self, order, rect, name="", respawn_y=None, is_victory=False):
         self.order = order
         self.rect = pygame.Rect(rect)
         # 擴展互動感應範圍，讓玩家靠近時即可舒適觸發提示視窗
         self.interaction_rect = self.rect.inflate(48, 24)
         self.name = name or f"Checkpoint {order}"
+        # Tiled 自訂屬性 respawn_y：重生時的腳底 y；None = 存檔點底部
+        self.respawn_y = None if respawn_y is None else float(respawn_y)
+        # Tiled 自訂屬性 victory：打贏 Boss 前隱藏，之後由 Main 顯示
+        self.is_boss_victory_cp = bool(is_victory)
+        self.hidden = bool(is_victory)
 
         self.can_interact = False
         self.activated = False
@@ -29,10 +34,19 @@ class Checkpoint:
 
     @property
     def spawn_pos(self):
-        """重生座標 (腳底中央)"""
+        """存檔點位置 (腳底中央)，用於特效等"""
         return self.rect.midbottom
 
+    @property
+    def respawn_pos(self):
+        """玩家重生座標：x = 存檔點中央，y = respawn_y (若有設定) 否則存檔點底部"""
+        x, y = self.rect.midbottom
+        return (x, self.respawn_y if self.respawn_y is not None else y)
+
     def update(self, raw_dt, player_rect):
+        if self.hidden:
+            self.can_interact = False
+            return
         self.anim_timer += raw_dt
         if self.feedback_timer > 0.0:
             self.feedback_timer = max(0.0, self.feedback_timer - raw_dt)
@@ -45,6 +59,8 @@ class Checkpoint:
 
     def draw(self, screen, camera_x, camera_y, font, is_active=False):
         """繪製檢查點像素石碑/靈魂營火與正上方的浮動互動小視窗"""
+        if self.hidden:
+            return
         bx, by = self.rect.midbottom
         sx = int(round(bx - camera_x))
         sy = int(round(by - camera_y))
@@ -108,11 +124,19 @@ class Checkpoint:
     def draw_debug(self, screen, camera_x, camera_y, font=None, active=False):
         r = self.rect.move(-camera_x, -camera_y)
         ir = self.interaction_rect.move(-camera_x, -camera_y)
-        color = (255, 220, 60) if active else (80, 200, 255)
+        if self.hidden:
+            color = (110, 110, 130)  # 尚未出現的勝利存檔點
+        else:
+            color = (255, 220, 60) if active else (80, 200, 255)
         pygame.draw.rect(screen, color, r, 2)
-        pygame.draw.rect(screen, (60, 255, 140), ir, 1)
+        if not self.hidden:
+            pygame.draw.rect(screen, (60, 255, 140), ir, 1)
+        if self.respawn_y is not None:
+            ry = int(self.respawn_y - camera_y)
+            pygame.draw.line(screen, (255, 120, 220), (r.centerx - 14, ry), (r.centerx + 14, ry), 2)
         if font is not None:
-            label = font.render(f"CP {self.order}", False, color)
+            tag = "V" if self.is_boss_victory_cp else ""
+            label = font.render(f"CP {self.order}{tag}", False, color)
             screen.blit(label, (r.x + 4, r.y + 4))
 
 
@@ -158,7 +182,13 @@ def load_checkpoints(tmx_path, layer_name="checkpoints"):
                 order = obj_id
 
             name = obj.get("name") or props.get("name") or ""
-            found.append(Checkpoint(order, rect, name))
+            try:
+                respawn_y = float(props["respawn_y"]) if props.get("respawn_y") not in (None, "") else None
+            except ValueError:
+                print(f"[檢查點] 物件 id {obj_id} 的 respawn_y 不是數字: {props.get('respawn_y')!r}，已忽略")
+                respawn_y = None
+            is_victory = str(props.get("victory", "")).strip().lower() in ("true", "1", "yes")
+            found.append(Checkpoint(order, rect, name, respawn_y=respawn_y, is_victory=is_victory))
 
     found.sort(key=lambda c: c.order)
     print(f"[檢查點] 從 {tmx_path} 載入 {len(found)} 個檢查點")

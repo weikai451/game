@@ -138,7 +138,19 @@ class HUD:
                 pygame.draw.rect(screen, (30, 32, 42), belly, border_radius=3)
                 pygame.draw.rect(screen, (100, 102, 118), belly, 2, border_radius=3)
 
-        # 6. [DEBUG] indicator ONLY when debug mode (F1/TAB) is active
+        # 5b. Coin counter right after the last flask (moves right when max_flasks grows)
+        coins = int(getattr(self.player, "coins", 0))
+        cx = fx_base + max_flasks * 24 + 12
+        cy = fy_base + 4
+        self._draw_coin_icon(screen, cx, cy)
+        num_x = cx + 20
+        num_y = cy + 7 - self.font_hud.get_height() // 2
+        shadow = self.font_hud.render(str(coins), False, (30, 20, 10))
+        screen.blit(shadow, (num_x + 1, num_y + 1))
+        num_surf = self.font_hud.render(str(coins), False, (255, 225, 120))
+        screen.blit(num_surf, (num_x, num_y))
+
+        # 6. [DEBUG] indicator ONLY when debug mode (F1/TAB) is active (+ [FLY] badge when noclip flying)
         if god_mode:
             god_surf = self.font_hud.render("[DEBUG]", False, (80, 255, 120))
             badge_bg = pygame.Rect(
@@ -147,6 +159,27 @@ class HUD:
             pygame.draw.rect(screen, (20, 45, 30), badge_bg, border_radius=4)
             pygame.draw.rect(screen, (80, 255, 120), badge_bg, 1, border_radius=4)
             screen.blit(god_surf, (badge_bg.x + 6, badge_bg.y + 3))
+            if getattr(self.player, "is_flying", False):
+                fly_surf = self.font_hud.render("[FLY]", False, (0, 225, 255))
+                fly_bg = pygame.Rect(
+                    badge_bg.right + 8,
+                    badge_bg.y,
+                    fly_surf.get_width() + 12,
+                    badge_bg.height,
+                )
+                pygame.draw.rect(screen, (14, 34, 48), fly_bg, border_radius=4)
+                pygame.draw.rect(screen, (0, 225, 255), fly_bg, 1, border_radius=4)
+                screen.blit(fly_surf, (fly_bg.x + 6, fly_bg.y + 3))
+
+    @staticmethod
+    def _draw_coin_icon(screen, x, y):
+        """14x14 pixel gold coin: dark outline, gold body, highlight dot & centre groove."""
+        center = (x + 7, y + 7)
+        pygame.draw.circle(screen, (70, 45, 10), center, 7)
+        pygame.draw.circle(screen, (240, 190, 50), center, 6)
+        pygame.draw.circle(screen, (255, 225, 110), center, 4)
+        pygame.draw.rect(screen, (200, 145, 30), (x + 6, y + 4, 2, 6))
+        pygame.draw.rect(screen, (255, 250, 220), (x + 3, y + 3, 2, 2))
 
     def _draw_boss_hp(self, screen):
         """

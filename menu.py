@@ -71,6 +71,7 @@ class Menu:
         cur = audio.get_channel_volume(key)
         new_val = round(max(0.0, min(1.0, cur + delta)) * 20) / 20.0
         audio.set_channel_volume(key, new_val)
+        audio.save_settings()
         if key in ("master", "sfx"):
             audio.play_sfx("prompt_pop")
 
@@ -122,8 +123,10 @@ class Menu:
         elif event.type == pygame.MOUSEBUTTONUP and event.button == 1:
             if self._dragging_slider is not None:
                 key = self.sliders[self._dragging_slider]["key"]
+                audio = get_audio()
+                audio.save_settings()
                 if key in ("master", "sfx"):
-                    get_audio().play_sfx("prompt_pop")
+                    audio.play_sfx("prompt_pop")
                 self._dragging_slider = None
 
         return None
@@ -403,3 +406,336 @@ class MainMenu:
                 pygame.draw.circle(screen, (255, 255, 255), (star_cx, star_cy), 2)
 
             screen.blit(txt_surf, txt_rect)
+
+
+class SaveSlotMenu:
+    """
+    Minimalist INDIE CROSS 3-Slot Save Selector & Save Panel.
+    Modes:
+      - "NEW":      START GAME -> EMPTY starts directly, VALID/CORRUPTED asks OVERWRITE? YES / NO
+      - "CONTINUE": CONTINUE   -> only VALID slots selectable (CORRUPTED can still be deleted)
+      - "SAVE":     Checkpoint -> active_slot_id & EMPTY save directly, other occupied asks OVERWRITE?
+    Returns: ("SELECT", slot_id) | ("DELETE", slot_id) | ("BACK", None) | None
+    """
+
+    def __init__(self):
+        self.mode = "CONTINUE"  # "NEW" | "CONTINUE" | "SAVE"
+        self.selected = 0       # 0..2
+        self.active_slot_id = 1
+        self.elapsed = 0.0
+
+        # Inline confirmation dialog state: None or ("OVERWRITE" | "DELETE", slot_id, choice_idx)
+        # choice_idx: 0 = YES, 1 = NO
+        self.confirm = None
+
+        self.title_font = get_pixel_font(42)
+        self.slot_font = get_pixel_font(26)
+        self.info_font = get_pixel_font(20)
+        self.small_font = get_pixel_font(15)
+
+        self.cyan = (0, 216, 255)
+        self.crimson = (230, 46, 77)
+        self.white = (242, 248, 255)
+        self.dim = (108, 114, 136)
+
+    def open(self, mode, default_slot_id=1, active_slot_id=1):
+        self.mode = mode
+        self.active_slot_id = max(1, min(3, int(active_slot_id)))
+        sid = max(1, min(3, int(default_slot_id)))
+        self.selected = sid - 1
+        self.confirm = None
+
+    def update(self, dt):
+        self.elapsed += dt
+
+    def _star_points(self, cx, cy, outer_r, inner_r, rot_rad=0.0):
+        pts = []
+        for i in range(8):
+            ang = rot_rad + i * (math.pi * 0.25)
+            r = outer_r if i % 2 == 0 else inner_r
+            pts.append((int(round(cx + math.cos(ang) * r)), int(round(cy + math.sin(ang) * r))))
+        return pts
+
+    def card_rect(self, idx):
+        w, h = 680, 104
+        x = (WIDTH - w) // 2 - 18
+        y = 192 + idx * 128
+        return pygame.Rect(x, y, w, h)
+
+    def delete_rect(self, idx):
+        card = self.card_rect(idx)
+        return pygame.Rect(card.right + 12, card.centery - 20, 40, 40)
+
+    def _confirm_rects(self):
+        box = pygame.Rect((WIDTH - 420) // 2, (HEIGHT - 186) // 2, 420, 186)
+        yes_r = pygame.Rect(box.centerx - 128, box.bottom - 66, 112, 42)
+        no_r = pygame.Rect(box.centerx + 16, box.bottom - 66, 112, 42)
+        return box, yes_r, no_r
+
+    def _can_select_slot(self, slot_entry):
+        if self.mode == "CONTINUE":
+            return slot_entry["status"] == "VALID"
+        return True
+
+    def _can_delete_slot(self, slot_entry):
+        return slot_entry["status"] in ("VALID", "CORRUPTED")
+
+    def _activate_slot(self, slot_entry):
+        sid = int(slot_entry["slot_id"])
+        status = slot_entry["status"]
+        if not self._can_select_slot(slot_entry):
+            get_audio().play_sfx("block")
+            return None
+
+        if self.mode == "NEW" and status in ("VALID", "CORRUPTED"):
+            self.confirm = ("OVERWRITE", sid, 1)  # default NO for safety
+            get_audio().play_sfx("prompt_pop")
+            return None
+
+        if self.mode == "SAVE" and status in ("VALID", "CORRUPTED") and sid != self.active_slot_id:
+            self.confirm = ("OVERWRITE", sid, 1)  # default NO when overwriting another slot
+            get_audio().play_sfx("prompt_pop")
+            return None
+
+        get_audio().play_sfx("sheathe")
+        return ("SELECT", sid)
+
+    def _request_delete(self, slot_entry):
+        if not self._can_delete_slot(slot_entry):
+            return None
+        sid = int(slot_entry["slot_id"])
+        self.confirm = ("DELETE", sid, 1)  # default NO
+        get_audio().play_sfx("prompt_pop")
+        return None
+
+    def handle_event(self, event, slots):
+        if not slots:
+            return None
+
+        # Inline confirmation dialog gets priority
+        if self.confirm is not None:
+            action, sid, choice_idx = self.confirm
+            _, yes_r, no_r = self._confirm_rects()
+            if event.type == pygame.KEYDOWN:
+                if event.key in (pygame.K_LEFT, pygame.K_a, pygame.K_RIGHT, pygame.K_d):
+                    self.confirm = (action, sid, 1 - choice_idx)
+                    get_audio().play_sfx("prompt_pop")
+                elif event.key == pygame.K_ESCAPE:
+                    self.confirm = None
+                    get_audio().play_sfx("prompt_pop")
+                elif event.key in (pygame.K_RETURN, pygame.K_SPACE):
+                    self.confirm = None
+                    if choice_idx == 0:
+                        get_audio().play_sfx("sheathe" if action == "OVERWRITE" else "block")
+                        return ("SELECT" if action == "OVERWRITE" else "DELETE", sid)
+                    get_audio().play_sfx("prompt_pop")
+            elif event.type == pygame.MOUSEMOTION:
+                if yes_r.collidepoint(event.pos) and choice_idx != 0:
+                    self.confirm = (action, sid, 0)
+                    get_audio().play_sfx("prompt_pop")
+                elif no_r.collidepoint(event.pos) and choice_idx != 1:
+                    self.confirm = (action, sid, 1)
+                    get_audio().play_sfx("prompt_pop")
+            elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+                if yes_r.collidepoint(event.pos):
+                    self.confirm = None
+                    get_audio().play_sfx("sheathe" if action == "OVERWRITE" else "block")
+                    return ("SELECT" if action == "OVERWRITE" else "DELETE", sid)
+                if no_r.collidepoint(event.pos):
+                    self.confirm = None
+                    get_audio().play_sfx("prompt_pop")
+            return None
+
+        # Normal slot selection state
+        n = len(slots)
+        self.selected = max(0, min(n - 1, self.selected))
+
+        if event.type == pygame.KEYDOWN:
+            if event.key in (pygame.K_UP, pygame.K_w):
+                self.selected = (self.selected - 1) % n
+                get_audio().play_sfx("prompt_pop")
+            elif event.key in (pygame.K_DOWN, pygame.K_s):
+                self.selected = (self.selected + 1) % n
+                get_audio().play_sfx("prompt_pop")
+            elif event.key == pygame.K_ESCAPE:
+                get_audio().play_sfx("prompt_pop")
+                return ("BACK", None)
+            elif event.key in (pygame.K_DELETE, pygame.K_BACKSPACE):
+                return self._request_delete(slots[self.selected])
+            elif event.key in (pygame.K_RETURN, pygame.K_SPACE):
+                return self._activate_slot(slots[self.selected])
+
+        elif event.type == pygame.MOUSEMOTION:
+            for i in range(n):
+                if self.card_rect(i).collidepoint(event.pos) or (
+                    self._can_delete_slot(slots[i]) and self.delete_rect(i).collidepoint(event.pos)
+                ):
+                    if self.selected != i:
+                        self.selected = i
+                        get_audio().play_sfx("prompt_pop")
+                    break
+
+        elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+            for i, entry in enumerate(slots):
+                if self._can_delete_slot(entry) and self.delete_rect(i).collidepoint(event.pos):
+                    self.selected = i
+                    return self._request_delete(entry)
+                if self.card_rect(i).collidepoint(event.pos):
+                    self.selected = i
+                    return self._activate_slot(entry)
+
+        return None
+
+    def draw(self, screen, slots, overlay_only=False):
+        if overlay_only:
+            dim = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
+            dim.fill((7, 8, 15, 205))
+            screen.blit(dim, (0, 0))
+
+        # Heading
+        if self.mode == "NEW":
+            heading = "NEW GAME"
+        elif self.mode == "SAVE":
+            heading = "SAVE GAME"
+        else:
+            heading = "CONTINUE"
+
+        red_s = self.title_font.render(heading, False, self.crimson)
+        cyan_s = self.title_font.render(heading, False, self.cyan)
+        main_s = self.title_font.render(heading, False, self.white)
+        screen.blit(red_s, red_s.get_rect(center=(WIDTH // 2 - 3, 114 + 2)))
+        screen.blit(cyan_s, cyan_s.get_rect(center=(WIDTH // 2 + 3, 114 + 2)))
+        screen.blit(main_s, main_s.get_rect(center=(WIDTH // 2, 114)))
+
+        t = self.elapsed
+        for i, entry in enumerate(slots):
+            card = self.card_rect(i)
+            is_sel = i == self.selected and self.confirm is None
+            status = entry["status"]
+            enabled = self._can_select_slot(entry)
+            sid = entry["slot_id"]
+
+            # Card fill & border
+            bg = pygame.Surface((card.width, card.height), pygame.SRCALPHA)
+            if status == "CORRUPTED":
+                bg.fill((36, 12, 18, 225) if is_sel else (24, 10, 14, 205))
+                border = self.crimson if is_sel else (130, 38, 55)
+            elif is_sel and enabled:
+                bg.fill((14, 24, 42, 238))
+                border = self.cyan
+            elif is_sel and not enabled:
+                bg.fill((16, 18, 28, 215))
+                border = (115, 122, 145)
+            else:
+                bg.fill((11, 13, 22, 215))
+                border = (54, 62, 86)
+            screen.blit(bg, card.topleft)
+            pygame.draw.rect(screen, border, card, 3 if is_sel else 2, border_radius=4)
+
+            # Rotating cross-star cursor left of selected card
+            if is_sel:
+                star_cx = card.left - 24
+                star_cy = card.centery
+                star_r = 9.0 + 1.8 * math.sin(t * 6.0)
+                star_col = self.crimson if status == "CORRUPTED" else (self.cyan if enabled else self.dim)
+                pts = self._star_points(star_cx, star_cy, star_r, 2.8, rot_rad=t * 2.2)
+                pygame.draw.polygon(screen, star_col, pts)
+                pygame.draw.circle(screen, self.white, (star_cx, star_cy), 2)
+
+            # Slot label
+            slot_col = self.white if enabled else self.dim
+            if status == "CORRUPTED":
+                slot_col = (255, 135, 150)
+            slot_lbl = self.slot_font.render(f"SLOT {sid}", False, slot_col)
+            screen.blit(slot_lbl, (card.x + 26, card.y + 22))
+
+            # Active slot marker in SAVE mode
+            if self.mode == "SAVE" and sid == self.active_slot_id:
+                tag = self.small_font.render("ACTIVE", False, self.cyan)
+                screen.blit(tag, (card.x + 26, card.y + 62))
+
+            if status == "EMPTY":
+                empty_surf = self.slot_font.render("EMPTY", False, self.dim)
+                screen.blit(empty_surf, empty_surf.get_rect(center=(card.centerx + 40, card.centery)))
+            elif status == "CORRUPTED":
+                bad_surf = self.slot_font.render("CORRUPTED", False, self.crimson)
+                screen.blit(bad_surf, bad_surf.get_rect(center=(card.centerx + 40, card.centery)))
+            else:
+                # Area + Checkpoint
+                area_surf = self.info_font.render(entry["area_label"], False, self.cyan if enabled else self.dim)
+                screen.blit(area_surf, (card.x + 178, card.y + 24))
+                if entry["cp_label"]:
+                    cp_surf = self.small_font.render(entry["cp_label"], False, (175, 190, 215))
+                    screen.blit(cp_surf, (card.x + 178, card.y + 60))
+
+                # Boss defeated badges
+                badge_x = card.x + 356
+                for label, defeated, color in (
+                    ("SANS", entry["boss_sans"], (95, 225, 255)),
+                    ("VERGIL", entry["boss_vergil"], (170, 125, 255)),
+                ):
+                    if defeated:
+                        b_surf = self.small_font.render(label, False, color)
+                        b_rect = pygame.Rect(badge_x, card.y + 26, b_surf.get_width() + 14, 24)
+                        pygame.draw.rect(screen, (20, 28, 48), b_rect, border_radius=3)
+                        pygame.draw.rect(screen, color, b_rect, 1, border_radius=3)
+                        screen.blit(b_surf, b_surf.get_rect(center=b_rect.center))
+                        badge_x = b_rect.right + 10
+
+                # Play time & date (right-aligned)
+                time_surf = self.info_font.render(entry["play_time_label"], False, self.white)
+                date_surf = self.small_font.render(entry["date_label"], False, (150, 162, 188))
+                screen.blit(time_surf, time_surf.get_rect(topright=(card.right - 24, card.y + 24)))
+                screen.blit(date_surf, date_surf.get_rect(topright=(card.right - 24, card.y + 60)))
+
+            # Minimalist [X] delete button for VALID / CORRUPTED slots
+            if self._can_delete_slot(entry):
+                dr = self.delete_rect(i)
+                x_hot = is_sel
+                pygame.draw.rect(
+                    screen,
+                    (52, 16, 26) if x_hot else (26, 14, 20),
+                    dr,
+                    border_radius=3,
+                )
+                pygame.draw.rect(
+                    screen,
+                    self.crimson if x_hot else (130, 48, 66),
+                    dr,
+                    2,
+                    border_radius=3,
+                )
+                x_surf = self.info_font.render("X", False, (255, 190, 200) if x_hot else self.crimson)
+                screen.blit(x_surf, x_surf.get_rect(center=dr.center))
+
+        # Minimalist key legend at bottom
+        hint = self.small_font.render(
+            "[ENTER] SELECT   [DEL] DELETE   [ESC] BACK",
+            False,
+            (130, 142, 168),
+        )
+        screen.blit(hint, hint.get_rect(center=(WIDTH // 2, 608)))
+
+        # Inline confirmation dialog (OVERWRITE? / DELETE?)
+        if self.confirm is not None:
+            action, sid, choice_idx = self.confirm
+            shade = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
+            shade.fill((0, 0, 0, 155))
+            screen.blit(shade, (0, 0))
+
+            box, yes_r, no_r = self._confirm_rects()
+            pygame.draw.rect(screen, (10, 14, 26), box, border_radius=4)
+            accent = self.crimson if action == "DELETE" else self.cyan
+            pygame.draw.rect(screen, accent, box, 3, border_radius=4)
+
+            q_text = f"{action}?  SLOT {sid}"
+            q_surf = self.slot_font.render(q_text, False, self.white)
+            screen.blit(q_surf, q_surf.get_rect(center=(box.centerx, box.top + 56)))
+
+            for idx, (label, btn_r) in enumerate((("YES", yes_r), ("NO", no_r))):
+                active = idx == choice_idx
+                btn_col = accent if (active and idx == 0) else (self.cyan if active else (68, 76, 98))
+                pygame.draw.rect(screen, (20, 28, 46) if active else (12, 15, 24), btn_r, border_radius=3)
+                pygame.draw.rect(screen, btn_col, btn_r, 2, border_radius=3)
+                t_surf = self.info_font.render(label, False, self.white if active else self.dim)
+                screen.blit(t_surf, t_surf.get_rect(center=btn_r.center))

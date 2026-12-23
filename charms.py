@@ -1,0 +1,296 @@
+"""
+Data-Driven Charm Registry, Pixel Icons, World Drops & Special Ability VFX.
+
+Adding a new Boss charm in the future only requires:
+  1. Add an entry to CHARM_DEFS (and CHARM_ORDER).
+  2. Add the Boss key mapping to BOSS_CHARM_REWARDS.
+  3. Call game.spawn_charm_drop(charm_id, (x, y)) when the Boss dies.
+"""
+
+import math
+import pygame
+from VFX import Hitbox
+
+# ----------------------------------------------------------------------
+# Charm Registry (Data-Driven)
+# ----------------------------------------------------------------------
+CHARM_DEFS = {
+    "blue_soul": {
+        "id": "blue_soul",
+        "name": "BLUE SOUL",
+        "boss_source": "SANS",
+        "effect_desc": "DASH CD -25%  |  IFRAME +0.08S  |  KARMA DOT",
+        "accent_color": (0, 216, 255),
+        "icon_key": "blue_soul",
+        "params": {
+            "dash_cooldown_mult": 0.75,
+            "dash_iframe_bonus": 0.08,
+            "karma_duration": 2.5,
+            "karma_tick_interval": 0.5,
+            "karma_tick_damage": 2.0,
+        },
+    },
+    "yamato_shard": {
+        "id": "yamato_shard",
+        "name": "YAMATO SHARD",
+        "boss_source": "VERGIL",
+        "effect_desc": "SLASH DMG +25%  |  PARRY / 3-HIT SLASH WAVE",
+        "accent_color": (160, 115, 255),
+        "icon_key": "yamato_shard",
+        "params": {
+            "damage_mult": 1.25,
+            "parry_wave": True,
+            "combo_wave_hits": 3,
+            "wave_damage_mult": 0.85,
+        },
+    },
+}
+
+CHARM_ORDER = ["blue_soul", "yamato_shard"]
+
+BOSS_CHARM_REWARDS = {
+    "sans": "blue_soul",
+    "vergil": "yamato_shard",
+}
+
+
+def get_charm_def(charm_id):
+    return CHARM_DEFS.get(str(charm_id))
+
+
+def has_charm(player, charm_id):
+    equipped = getattr(player, "equipped_charms", ())
+    return charm_id in equipped
+
+
+def get_dash_cooldown_mult(player):
+    mult = 1.0
+    for cid in getattr(player, "equipped_charms", ()):
+        cdef = CHARM_DEFS.get(cid)
+        if cdef:
+            mult *= float(cdef.get("params", {}).get("dash_cooldown_mult", 1.0))
+    return max(0.25, mult)
+
+
+def get_dash_iframe_bonus(player):
+    bonus = 0.0
+    for cid in getattr(player, "equipped_charms", ()):
+        cdef = CHARM_DEFS.get(cid)
+        if cdef:
+            bonus += float(cdef.get("params", {}).get("dash_iframe_bonus", 0.0))
+    return bonus
+
+
+def get_attack_damage_mult(player):
+    mult = 1.0
+    for cid in getattr(player, "equipped_charms", ()):
+        cdef = CHARM_DEFS.get(cid)
+        if cdef:
+            mult *= float(cdef.get("params", {}).get("damage_mult", 1.0))
+    return mult
+
+
+def get_karma_params(player):
+    if not has_charm(player, "blue_soul"):
+        return None
+    return CHARM_DEFS["blue_soul"]["params"]
+
+
+def get_yamato_params(player):
+    if not has_charm(player, "yamato_shard"):
+        return None
+    return CHARM_DEFS["yamato_shard"]["params"]
+
+
+# ----------------------------------------------------------------------
+# Crisp Procedural Pixel Charm Icons (Zero external asset dependency)
+# ----------------------------------------------------------------------
+def draw_charm_icon(surface, charm_id, rect, locked=False, elapsed=0.0):
+    cx, cy = rect.centerx, rect.centery
+    size = min(rect.width, rect.height)
+    s = max(2, size // 12)  # pixel cell size
+
+    if locked:
+        # Dim gray padlock silhouette for undiscovered boss charms
+        shackle = pygame.Rect(cx - s * 2, cy - s * 4, s * 4, s * 4)
+        pygame.draw.arc(surface, (88, 94, 114), shackle, 0.0, math.pi, max(2, s))
+        body = pygame.Rect(cx - s * 3, cy - s * 1, s * 6, s * 5)
+        pygame.draw.rect(surface, (52, 56, 72), body, border_radius=2)
+        pygame.draw.rect(surface, (92, 98, 120), body, 2, border_radius=2)
+        pygame.draw.rect(surface, (28, 30, 42), (cx - s // 2, cy + s, max(2, s), s * 2))
+        return
+
+    cdef = CHARM_DEFS.get(charm_id)
+    accent = cdef["accent_color"] if cdef else (200, 210, 230)
+    pulse = 0.85 + 0.15 * math.sin(elapsed * 4.5)
+
+    if charm_id == "blue_soul":
+        # Undertale-inspired pixel cyan soul heart with subtle white rim
+        heart_rows = [
+            "01100110",
+            "11111111",
+            "11211111",
+            "11111111",
+            "01111110",
+            "00111100",
+            "00011000",
+        ]
+        ox = cx - (len(heart_rows[0]) * s) // 2
+        oy = cy - (len(heart_rows) * s) // 2
+        core = (int(20 * pulse), int(216 * pulse), 255)
+        for ry, row in enumerate(heart_rows):
+            for rx, ch in enumerate(row):
+                if ch == "0":
+                    continue
+                col = (225, 252, 255) if ch == "2" else core
+                pygame.draw.rect(surface, col, (ox + rx * s, oy + ry * s, s, s))
+        # Dark outline corners
+        pygame.draw.circle(surface, (255, 255, 255), (cx - s * 2, cy - s * 2), max(1, s // 2))
+        return
+
+    if charm_id == "yamato_shard":
+        # Sharp angled crystal blade shard (blue-violet core + glowing cyan edge)
+        outer_pts = [
+            (cx + s * 3, cy - s * 5),
+            (cx + s * 4, cy - s * 2),
+            (cx - s * 1, cy + s * 4),
+            (cx - s * 4, cy + s * 5),
+            (cx - s * 3, cy + s * 1),
+        ]
+        inner_pts = [
+            (cx + s * 2, cy - s * 3),
+            (cx + s * 2, cy - s * 1),
+            (cx - s * 1, cy + s * 3),
+            (cx - s * 2, cy + s * 2),
+        ]
+        glow_col = (int(165 * pulse), int(115 * pulse), 255)
+        pygame.draw.polygon(surface, glow_col, outer_pts)
+        pygame.draw.polygon(surface, (110, 235, 255), outer_pts, 2)
+        pygame.draw.polygon(surface, (235, 248, 255), inner_pts)
+        return
+
+    # Generic fallback diamond icon for future Boss charms
+    pts = [(cx, cy - s * 4), (cx + s * 4, cy), (cx, cy + s * 4), (cx - s * 4, cy)]
+    pygame.draw.polygon(surface, accent, pts)
+    pygame.draw.polygon(surface, (255, 255, 255), pts, 2)
+
+
+# ----------------------------------------------------------------------
+# World Drop Entity (glowing bobbing pixel charm on Boss death spot)
+# ----------------------------------------------------------------------
+class CharmDrop(pygame.sprite.Sprite):
+    def __init__(self, charm_id, pos_x, ground_y):
+        super().__init__()
+        self.charm_id = str(charm_id)
+        self.cdef = CHARM_DEFS.get(self.charm_id, {})
+        self.accent_color = self.cdef.get("accent_color", (0, 216, 255))
+        self.base_x = float(pos_x)
+        self.base_y = float(ground_y) - 34.0
+        self.pos_x = self.base_x
+        self.pos_y = self.base_y
+        self.elapsed = 0.0
+        self.pickup_rect = pygame.Rect(0, 0, 56, 68)
+        self.pickup_rect.center = (int(round(self.pos_x)), int(round(self.pos_y)))
+        self.collected = False
+
+    def update(self, dt):
+        self.elapsed += dt
+        self.pos_y = self.base_y + math.sin(self.elapsed * 3.8) * 7.0
+        self.pickup_rect.center = (int(round(self.pos_x)), int(round(self.pos_y)))
+
+    def can_pickup(self, player):
+        if self.collected or player is None or not player.alive():
+            return False
+        p_rect = getattr(player, "collision_rect", player.rect)
+        return self.pickup_rect.colliderect(p_rect)
+
+    def draw(self, surface, camera_x, camera_y):
+        if self.collected:
+            return
+        sx = int(round(self.pos_x - camera_x))
+        sy = int(round(self.pos_y - camera_y))
+        pulse = 0.5 + 0.5 * math.sin(self.elapsed * 5.0)
+        glow_r = int(24 + 8 * pulse)
+        glow = pygame.Surface((glow_r * 2 + 4, glow_r * 2 + 4), pygame.SRCALPHA)
+        pygame.draw.circle(
+            glow,
+            (*self.accent_color, int(58 + 45 * pulse)),
+            (glow_r + 2, glow_r + 2),
+            glow_r,
+        )
+        pygame.draw.circle(
+            glow,
+            (255, 255, 255, int(65 + 45 * pulse)),
+            (glow_r + 2, glow_r + 2),
+            max(6, glow_r // 2),
+            2,
+        )
+        surface.blit(glow, (sx - glow_r - 2, sy - glow_r - 2))
+
+        icon_rect = pygame.Rect(0, 0, 32, 32)
+        icon_rect.center = (sx, sy)
+        draw_charm_icon(surface, self.charm_id, icon_rect, locked=False, elapsed=self.elapsed)
+
+
+# ----------------------------------------------------------------------
+# Yamato Shard Special Projectile: Mini Dimension-Slash Wave
+# ----------------------------------------------------------------------
+class CharmSlashWaveVFX(pygame.sprite.Sprite):
+    def __init__(self, x, y, direction, damage, active_hitboxes, speed=760.0, duration=0.85):
+        super().__init__()
+        self.pos_x = float(x)
+        self.pos_y = float(y)
+        self.direction = 1 if direction >= 0 else -1
+        self.speed = float(speed)
+        self.duration = float(duration)
+        self.timer = 0.0
+        self.alive_flag = True
+
+        self.hitbox = Hitbox(
+            owner="player",
+            rect=pygame.Rect(0, 0, 42, 62),
+            damage=float(damage),
+            knockback_x=self.direction * 160.0,
+            lifetime=None,
+            tag="yamato_charm_wave",
+        )
+        self.hitbox.rect.center = (int(round(self.pos_x)), int(round(self.pos_y)))
+        self.hitbox.vfx_owner = self
+        active_hitboxes.append(self.hitbox)
+
+    def destroy(self):
+        self.alive_flag = False
+        if self.hitbox is not None:
+            self.hitbox.destroy()
+        self.kill()
+
+    def update(self, dt):
+        if not self.alive_flag:
+            return
+        self.timer += dt
+        if self.timer >= self.duration:
+            self.destroy()
+            return
+        self.pos_x += self.direction * self.speed * dt
+        self.hitbox.rect.center = (int(round(self.pos_x)), int(round(self.pos_y)))
+
+    def draw(self, surface, camera_x, camera_y):
+        if not self.alive_flag:
+            return
+        sx = int(round(self.pos_x - camera_x))
+        sy = int(round(self.pos_y - camera_y))
+        fade = max(0.0, 1.0 - max(0.0, (self.timer - self.duration * 0.65) / (self.duration * 0.35)))
+        alpha = int(255 * fade)
+
+        surf = pygame.Surface((56, 76), pygame.SRCALPHA)
+        # Crescent slash wave (mirrored by facing direction)
+        if self.direction > 0:
+            arc_pts = [(12, 8), (38, 22), (48, 38), (38, 54), (12, 68), (28, 38)]
+            core_pts = [(22, 16), (40, 38), (22, 60), (30, 38)]
+        else:
+            arc_pts = [(44, 8), (18, 22), (8, 38), (18, 54), (44, 68), (28, 38)]
+            core_pts = [(34, 16), (16, 38), (34, 60), (26, 38)]
+        pygame.draw.polygon(surf, (130, 80, 255, int(alpha * 0.55)), arc_pts)
+        pygame.draw.polygon(surf, (0, 216, 255, alpha), arc_pts, 2)
+        pygame.draw.polygon(surf, (235, 252, 255, alpha), core_pts)
+        surface.blit(surf, (sx - 28, sy - 38))

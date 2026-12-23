@@ -24,7 +24,14 @@ class DialogueBox:
 
         self.font = get_pixel_font(22)
         self.hint_font = get_pixel_font(15)
-        self.portrait = self._load_sans_portrait()
+        self.name_font = get_pixel_font(18)
+        self.sans_portrait = self._load_sans_portrait()
+
+        # Per-conversation settings (reset by start())
+        self.portrait = self.sans_portrait
+        self.speaker = None
+        self.voice = "sans_blip"
+        self.highlight_last = True
 
     def _load_sans_portrait(self):
         path = os.path.join("assets", "sprites", "sans", "sans_idle.png")
@@ -39,7 +46,26 @@ class DialogueBox:
                 pass
         return None
 
-    def start(self, lines, on_complete=None):
+    def start(
+        self,
+        lines,
+        on_complete=None,
+        speaker=None,
+        portrait=None,
+        voice="sans_blip",
+        highlight_last=True,
+    ):
+        """
+        Open the dialogue box.
+        - portrait: pygame.Surface, or None for the default Sans portrait.
+        - speaker: name drawn above the text (None = no name, as for Sans).
+        - voice: audio_manager SFX name for the typewriter blip; None = silent.
+        - highlight_last: tint the final line (Sans' iconic last line).
+        """
+        self.speaker = speaker
+        self.portrait = portrait if portrait is not None else self.sans_portrait
+        self.voice = voice
+        self.highlight_last = bool(highlight_last)
         self.lines = list(lines)
         self.line_index = 0
         self.char_progress = 0.0
@@ -99,8 +125,12 @@ class DialogueBox:
             cur_count = int(self.char_progress)
             if cur_count > self._last_char_count:
                 ch = line[cur_count - 1]
-                if ch not in (" ", "*", "."):
-                    get_audio().play_sfx("sans_blip")
+                if self.voice and ch not in (" ", "*", "."):
+                    try:
+                        # play_sfx silently ignores unknown / unloaded sound names
+                        get_audio().play_sfx(self.voice)
+                    except Exception:
+                        pass
                 self._last_char_count = cur_count
 
     def draw(self, screen):
@@ -126,10 +156,14 @@ class DialogueBox:
             screen.blit(self.portrait, p_rect)
             text_x = box_x + 152
 
+        if self.speaker:
+            name_surf = self.name_font.render(str(self.speaker), False, (255, 215, 90))
+            screen.blit(name_surf, (text_x, box_y + 18))
+
         line = self._current_line()
         visible = line[: int(self.char_progress)]
         # Highlight the final iconic line in crisp red-tinted white if it's the last line
-        is_last = self.line_index == len(self.lines) - 1
+        is_last = self.highlight_last and self.line_index == len(self.lines) - 1
         text_col = (255, 235, 235) if is_last else (255, 255, 255)
         txt_surf = self.font.render(visible, False, text_col)
         screen.blit(txt_surf, (text_x, box_y + 48))

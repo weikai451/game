@@ -1,75 +1,167 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<map version="1.10" tiledversion="1.12.2" orientation="orthogonal" renderorder="right-down" width="230" height="50" tilewidth="16" tileheight="16" infinite="0" nextlayerid="20" nextobjectid="60">
+<map version="1.10" tiledversion="1.12.2" orientation="orthogonal" renderorder="right-down" width="400" height="150" tilewidth="16" tileheight="16" infinite="0" nextlayerid="44" nextobjectid="85">
+ <imagelayer id="23" name="圖像圖層 4" offsetx="-48" offsety="1600">
+  <image source="../Background/Gemini_Generated_Image_8oir3f8oir3f8oir.jpg" width="1680" height="713"/>
+ </imagelayer>
+ <imagelayer id="24" name="圖像圖層 4" offsetx="1376" offsety="1600">
+  <image source="../Background/Gemini_Generated_Image_8oir3f8oir3f8oir.jpg" width="1680" height="713"/>
+ </imagelayer>
+ <imagelayer id="25" name="圖像圖層 4" offsetx="2800" offsety="1600">
+  <image source="../Background/Gemini_Generated_Image_8oir3f8oir3f8oir.jpg" width="1680" height="713"/>
+ </imagelayer>
+ <imagelayer id="34" name="圖像圖層 4" offsetx="4224" offsety="1600">
+  <image source="../Background/Gemini_Generated_Image_8oir3f8oir3f8oir.jpg" width="1680" height="713"/>
+ </imagelayer>
+ <imagelayer id="37" name="圖像圖層 4" offsetx="5648" offsety="1600">
+  <image source="../Background/Gemini_Generated_Image_8oir3f8oir3f8oir.jpg" width="1680" height="713"/>
+ </imagelayer>
+ <imagelayer id="38" name="圖像圖層 4" offsetx="-80" offsety="800">
+  <image source="../Background/Gemini_Generated_Image_8oir3f8oir3f8oir.jpg" width="1680" height="713"/>
+ </imagelayer>
+ <imagelayer id="39" name="圖像圖層 4" offsetx="1344" offsety="800">
+  <image source="../Background/Gemini_Generated_Image_8oir3f8oir3f8oir.jpg" width="1680" height="713"/>
+ </imagelayer>
+ <imagelayer id="41" name="圖像圖層 4" offsetx="2768" offsety="800">
+  <image source="../Background/Gemini_Generated_Image_8oir3f8oir3f8oir.jpg" width="1680" height="713"/>
+ </imagelayer>
+ <imagelayer id="42" name="圖像圖層 4" offsetx="4192" offsety="800">
+  <image source="../Background/Gemini_Generated_Image_8oir3f8oir3f8oir.jpg" width="1680" height="713"/>
+ </imagelayer>
+ <imagelayer id="43" name="圖像圖層 4" offsetx="5632" offsety="800">
+  <image source="../Background/Gemini_Generated_Image_8oir3f8oir3f8oir.jpg" width="1680" height="713"/>
+ </imagelayer>
+ <imagelayer id="35" name="圖像圖層 5" offsetx="4288" offsety="2112">
+  <image source="../Background/Gemini_Generated_Image_tch3qgtch3qgtch3.png" width="270" height="195"/>
+ </imagelayer>
  <objectgroup id="3" name="Collisions">
-  <!-- Solid Left & Right World Boundaries (3680 x 800 Seamless Golden Hall World!) -->
-  <object id="1" x="-32" y="0" width="48" height="800"/>
-  <object id="2" x="3632" y="0" width="64" height="800"/>
-
-  <!-- PART A: Golden Antechamber / Slime Outpost Floors (x=0..2120) -->
-  <object id="12" x="0" y="640" width="1856" height="160"/>
-  <object id="23" x="1856" y="656" width="264" height="144"/>
-
-  <!-- PART B: Seamless Judgement Hall Floor (x=2120..3648, y=656) -->
-  <object id="24" x="2120" y="656" width="1528" height="144"/>
-
-  <!-- Antechamber Golden Marble One-Way Platforms (including 2x Pogo practice ledges) -->
-  <object id="9" x="672" y="560" width="160" height="16">
+  <object id="1" x="-32" y="800" width="48" height="1600"/>
+  <object id="12" x="-80" y="2224" width="6480" height="176"/>
+  <object id="9" x="672" y="2144" width="160" height="16">
    <properties>
     <property name="one_way" type="bool" value="true"/>
    </properties>
   </object>
-  <object id="7" x="832" y="496" width="368" height="16">
+  <object id="7" x="832" y="2064" width="368" height="16">
    <properties>
     <property name="one_way" type="bool" value="true"/>
    </properties>
   </object>
-  <object id="19" x="1504" y="544" width="192" height="16">
+  <object id="19" x="1504" y="2128" width="192" height="16">
    <properties>
     <property name="one_way" type="bool" value="true"/>
    </properties>
   </object>
-  <object id="30" x="1712" y="496" width="160" height="16">
+  <object id="30" x="1744" y="2080" width="160" height="16">
    <properties>
     <property name="one_way" type="bool" value="true"/>
    </properties>
   </object>
-
-  <!-- Judgement Hall 3 Strategic One-Way Battle Platforms (for dodging Sans) -->
-  <object id="35" x="2360" y="552" width="224" height="16">
+  <object id="35" x="2384" y="2144" width="224" height="16">
    <properties>
     <property name="one_way" type="bool" value="true"/>
    </properties>
   </object>
-  <object id="36" x="2760" y="464" width="240" height="16">
+  <object id="36" x="2768" y="2048" width="240" height="16">
    <properties>
     <property name="one_way" type="bool" value="true"/>
    </properties>
   </object>
-  <object id="37" x="3160" y="552" width="224" height="16">
+  <object id="37" x="3152" y="2128" width="224" height="16">
    <properties>
     <property name="one_way" type="bool" value="true"/>
    </properties>
   </object>
-
-  <!-- Exit Portal to Final Stage: Vergil Boss Arena (Unlocked ONLY after defeating Sans!) -->
-  <object id="20" x="3420" y="528" width="96" height="128">
+  <object id="20" x="3424" y="2096" width="96" height="128">
    <properties>
     <property name="spawn_x" type="int" value="280"/>
     <property name="spawn_y" type="int" value="656"/>
     <property name="target" value="boss1_arena.tmx"/>
    </properties>
   </object>
+  <object id="64" x="4352" y="2176" width="160" height="48">
+   <properties>
+    <property name="name" value="hole"/>
+    <property name="spawn_x" type="int" value="67"/>
+    <property name="spawn_y" type="int" value="288"/>
+    <property name="target" value="basement.tmx"/>
+   </properties>
+  </object>
+  <object id="74" x="-64" y="1440" width="4512" height="176"/>
+  <object id="75" x="6352" y="0" width="48" height="2400"/>
+  <object id="76" name="P1" x="5090" y="2136" width="160" height="16">
+   <properties>
+    <property name="one_way" type="bool" value="true"/>
+   </properties>
+  </object>
+  <object id="77" name="P2" x="5000" y="2048" width="160" height="16">
+   <properties>
+    <property name="one_way" type="bool" value="true"/>
+   </properties>
+  </object>
+  <object id="78" name="P3" x="4910" y="1960" width="160" height="16">
+   <properties>
+    <property name="one_way" type="bool" value="true"/>
+   </properties>
+  </object>
+  <object id="79" name="P4" x="4820" y="1872" width="160" height="16">
+   <properties>
+    <property name="one_way" type="bool" value="true"/>
+   </properties>
+  </object>
+  <object id="80" name="P5" x="4730" y="1784" width="160" height="16">
+   <properties>
+    <property name="one_way" type="bool" value="true"/>
+   </properties>
+  </object>
+  <object id="81" name="P6" x="4640" y="1696" width="160" height="16">
+   <properties>
+    <property name="one_way" type="bool" value="true"/>
+   </properties>
+  </object>
+  <object id="82" name="P7" x="4550" y="1608" width="160" height="16">
+   <properties>
+    <property name="one_way" type="bool" value="true"/>
+   </properties>
+  </object>
+  <object id="83" name="P8" x="4460" y="1520" width="180" height="16">
+   <properties>
+    <property name="one_way" type="bool" value="true"/>
+   </properties>
+  </object>
  </objectgroup>
  <objectgroup id="8" name="checkpoints">
-  <object id="40" x="1160" y="544" width="56" height="96">
+  <object id="40" x="1152" y="2128" width="56" height="96">
    <properties>
     <property name="order" type="int" value="1"/>
    </properties>
   </object>
-  <!-- Pre-Judgement Hall Checkpoint (directly behind the Outpost Barrier Gate at x=1960!) -->
-  <object id="41" x="2040" y="560" width="56" height="96">
+  <object id="41" x="2048" y="2128" width="56" height="96">
    <properties>
     <property name="order" type="int" value="2"/>
+   </properties>
+  </object>
+  <object id="62" x="4016" y="2128" width="56" height="96">
+   <properties>
+    <property name="order" type="int" value="4"/>
+   </properties>
+  </object>
+  <object id="67" x="5392" y="2128" width="56" height="96">
+   <properties>
+    <property name="order" type="int" value="5"/>
+   </properties>
+  </object>
+ </objectgroup>
+ <objectgroup id="40" name="npcs">
+  <object id="69" name="Old Knight" x="50" y="2160" width="40" height="64">
+   <properties>
+    <property name="dialogue" value="* Ah, a new face. The outpost ahead is crawling with slimes.|* Hold S and attack in mid-air to bounce off their heads.|* Rest at every shrine you find. You will thank me later."/>
+    <property name="type" value="talk"/>
+   </properties>
+  </object>
+  <object id="70" name="Merchant" x="3860" y="2160" width="40" height="64">
+   <properties>
+    <property name="dialogue" value="* Heh heh... survived the skeleton, did you?|* Coins for supplies, traveler. Take a look."/>
+    <property name="type" value="shop"/>
    </properties>
   </object>
  </objectgroup>

@@ -1,4 +1,5 @@
 import math
+import random
 import pygame
 from Settings import WIDTH, HEIGHT, get_pixel_font
 from VFX import draw_floating_prompt_box, PortalTeleportVFX
@@ -22,6 +23,8 @@ class MapTrigger:
         boss_type=None,
         name="Portal",
         unlocked=False,
+        trigger_mode="interact",
+        hidden=False,
     ):
         self.rect = rect if isinstance(rect, pygame.Rect) else pygame.Rect(rect)
         self.interaction_rect = self.rect.inflate(36, 20)
@@ -30,6 +33,8 @@ class MapTrigger:
         self.require_boss_dead = require_boss_dead
         self.boss_type = boss_type
         self.name = name
+        self.trigger_mode = trigger_mode  # "interact" ([E]), "collision" (auto overlap), "hole_jump" (overlap + jump)
+        self.hidden = bool(hidden)
 
         self.unlocked = bool(unlocked)
         self.unlock_anim_timer = 0.65 if self.unlocked else 0.0
@@ -65,21 +70,37 @@ class MapTrigger:
         self.anim_timer += raw_dt
         if self.unlock_anim_timer < 0.65:
             self.unlock_anim_timer = min(0.65, self.unlock_anim_timer + raw_dt)
-        self.can_interact = self.interaction_rect.colliderect(player_rect)
+        hit_rect = self.interaction_rect if self.trigger_mode == "interact" else self.rect
+        self.can_interact = hit_rect.colliderect(player_rect)
 
     def can_trigger(self, player_rect, boss=None):
         """Only allow portal interaction after the portal is unlocked and player is in range."""
         if not self.unlocked:
             return False
-        if not self.interaction_rect.colliderect(player_rect):
+        hit_rect = self.interaction_rect if self.trigger_mode == "interact" else self.rect
+        if not hit_rect.colliderect(player_rect):
             return False
         if self.is_locked(boss):
             return False
         return True
 
     def draw(self, screen, camera_x, camera_y, font, boss=None):
-        """Render pixel-art portal aura and `[E] Enter Portal` prompt ONLY when unlocked."""
-        if not self.unlocked:
+        """Render pixel-art portal aura and floating prompts (`[E]` / `[S + SPACE]`)."""
+        if self.trigger_mode == "hole_jump":
+            if self.unlocked and self.can_interact and not self.is_locked(boss):
+                draw_floating_prompt_box(
+                    screen,
+                    self.rect.centerx,
+                    self.rect.top - 18,
+                    camera_x,
+                    camera_y,
+                    "[S + SPACE]",
+                    font,
+                    border_color=(255, 210, 90),
+                    text_color=(255, 248, 220),
+                )
+            return
+        if self.hidden or not self.unlocked:
             return
 
         cx, cy = self.rect.center
@@ -129,8 +150,13 @@ class MapTrigger:
         hi_surf = pygame.transform.scale(low_surf, (cur_w, cur_h))
         screen.blit(hi_surf, (sx - cur_w // 2, self.rect.bottom - camera_y - cur_h))
 
-        # Floating `[E] Enter Portal` prompt when player is nearby
-        if self.can_interact and reveal >= 0.45 and not locked:
+        # Floating `[E] Enter Portal` prompt when player is nearby (interact portals only)
+        if (
+            self.trigger_mode == "interact"
+            and self.can_interact
+            and reveal >= 0.45
+            and not locked
+        ):
             prompt_y = min(self.rect.top, self.rect.bottom - ph) - 8
             draw_floating_prompt_box(
                 screen,
@@ -148,12 +174,15 @@ class MapTrigger:
         """Draw portal bounds in Debug Mode (dim gray when hidden/locked, bright green when unlocked)."""
         screen_rect = self.rect.move(-camera_x, -camera_y)
         ir = self.interaction_rect.move(-camera_x, -camera_y)
-        if not self.unlocked:
+        if self.trigger_mode == "hole_jump":
+            pygame.draw.rect(screen, (255, 190, 50), screen_rect, 2)
+        elif not self.unlocked:
             pygame.draw.rect(screen, (110, 110, 130), screen_rect, 1)
         else:
             color = (255, 80, 80) if self.is_locked(boss) else (80, 255, 160)
             pygame.draw.rect(screen, color, screen_rect, 2)
-            pygame.draw.rect(screen, (180, 120, 255), ir, 1)
+            if self.trigger_mode == "interact":
+                pygame.draw.rect(screen, (180, 120, 255), ir, 1)
 
 
 def find_interactable_portal(player, triggers, boss=None):
@@ -162,7 +191,41 @@ def find_interactable_portal(player, triggers, boss=None):
     """
     player_rect = getattr(player, "collision_rect", player.rect)
     for trigger in triggers:
-        if trigger.can_trigger(player_rect, boss):
+        if trigger.trigger_mode == "interact" and trigger.can_trigger(player_rect, boss):
+            return trigger
+    return None
+
+
+def find_collision_portal(player, triggers, boss=None):
+    """Find an unlocked collision-triggered portal currently overlapping the player."""
+    player_rect = getattr(player, "collision_rect", player.rect)
+    for trigger in triggers:
+        if trigger.trigger_mode == "collision" and trigger.can_trigger(player_rect, boss):
+            return trigger
+    return None
+
+
+def find_hole_interact_trigger(player, triggers, boss=None):
+    """Find an unlocked sewer/hole trigger currently overlapping the player (for S + SPACE)."""
+    player_rect = getattr(player, "collision_rect", player.rect)
+    for trigger in triggers:
+        if trigger.trigger_mode == "hole_jump" and trigger.can_trigger(player_rect, boss):
+            return trigger
+    return None
+
+
+def find_hole_jump_trigger(player, triggers, boss=None, jump_pressed=False):
+    """Find a hidden hole trigger when the player overlaps it and jumps (is_jumping / velocity_y < 0)."""
+    player_rect = getattr(player, "collision_rect", player.rect)
+    vy = getattr(player, "velocity_y", 0.0)
+    is_jumping_up = (
+        (bool(getattr(player, "is_jumping", False)) and vy < 0.0)
+        or (jump_pressed and vy < 0.0)
+    )
+    if not is_jumping_up:
+        return None
+    for trigger in triggers:
+        if trigger.trigger_mode == "hole_jump" and trigger.can_trigger(player_rect, boss):
             return trigger
     return None
 
@@ -179,10 +242,21 @@ class TransitionManager:
     - mode="RESPAWN"：類魂 (Soul-like) 死亡淡出黑幕 + 提示文字 -> 重置關卡與檢查點重生
     """
 
+    # FALL mode (basement hole drop) timings, seconds
+    FALL_OUT_TIME = 0.35
+    FALL_HOLD_TIME = 0.90
+    FALL_IN_TIME = 0.15
+
     def __init__(self, fade_speed=460.0):
         self.fade_speed = fade_speed
         self.alpha = 0.0
-        self.state = "IDLE"  # IDLE, FADING_OUT, FADING_IN
+        self.state = "IDLE"  # IDLE, FADING_OUT, HOLD (FALL only), FADING_IN
+        self.hold_timer = 0.0
+        rng = random.Random(7)
+        self._fall_streaks = [  # [x, y, length, upward speed px/s]
+            [rng.randrange(WIDTH), rng.randrange(HEIGHT), rng.randint(14, 60), rng.randint(380, 820)]
+            for _ in range(28)
+        ]
         self.mode = "PORTAL"
         self.banner_text = ""
         self.pending_trigger = None
@@ -198,6 +272,10 @@ class TransitionManager:
 
     @property
     def is_transitioning(self):
+        return self.state != "IDLE"
+
+    @property
+    def isTransitioning(self):
         return self.state != "IDLE"
 
     def start(
@@ -225,7 +303,10 @@ class TransitionManager:
         """
         更新轉場進度
         """
-        speed = self.fade_speed if self.mode == "PORTAL" else (self.fade_speed * 0.78)
+        if self.mode == "FALL":
+            self._update_fall(raw_dt, on_map_switch)
+            return
+        speed =self.fade_speed if self.mode == "PORTAL" else (self.fade_speed * 0.78)
         if self.state == "FADING_OUT":
             self.alpha += speed * raw_dt
             if self.alpha >= 255.0:
@@ -242,8 +323,63 @@ class TransitionManager:
                 self.state = "IDLE"
                 self.banner_text = ""
 
+    def _update_fall(self, raw_dt, on_map_switch):
+        """FALL：黑幕從上往下蓋 -> 全黑掉落 (HOLD) -> 快速退黑幕，交給手電筒打開"""
+        if self.state == "FADING_OUT":
+            self.alpha += 255.0 / self.FALL_OUT_TIME * raw_dt
+            if self.alpha >= 255.0:
+                self.alpha = 255.0
+                if self.pending_trigger is not None:
+                    on_map_switch(self.pending_trigger)
+                    self.pending_trigger = None
+                self.hold_timer = 0.0
+                self.state = "HOLD"
+        elif self.state == "HOLD":
+            self.hold_timer += raw_dt
+            for s in self._fall_streaks:
+                s[1] -= s[3] * raw_dt
+                if s[1] + s[2] < 0:
+                    s[1] += HEIGHT + s[2]
+            if self.hold_timer >= self.FALL_HOLD_TIME:
+                self.state = "FADING_IN"
+        elif self.state == "FADING_IN":
+            self.alpha -= 255.0 / self.FALL_IN_TIME * raw_dt
+            if self.alpha <= 0.0:
+                self.alpha = 0.0
+                self.state = "IDLE"
+                self.banner_text = ""
+
+    def _draw_fall(self, screen):
+        if self.state == "FADING_OUT":
+            # 黑色矩形從頂端往下長 (easeIn 加速，像往下掉)
+            p = max(0.0, min(1.0, self.alpha / 255.0))
+            h = int(HEIGHT * (p * p))
+            if h > 0:
+                pygame.draw.rect(screen, (0, 0, 0), (0, 0, WIDTH, h))
+            return
+        if self.state == "HOLD":
+            screen.fill((0, 0, 0))
+            for x, y, length, _spd in self._fall_streaks:
+                pygame.draw.line(
+                    screen, (150, 150, 160), (int(x), int(y)), (int(x), int(y + length)), 1
+                )
+            # 中央淡淡的 B1
+            fade = min(1.0, self.hold_timer / 0.3) * min(
+                1.0, (self.FALL_HOLD_TIME - self.hold_timer) / 0.3
+            )
+            if fade > 0.0:
+                txt = self._banner_font.render("B1", False, (200, 200, 210))
+                txt.set_alpha(int(150 * fade))
+                screen.blit(txt, txt.get_rect(center=(WIDTH // 2, HEIGHT // 2)))
+            return
+        self.overlay.set_alpha(int(self.alpha))
+        screen.blit(self.overlay, (0, 0))
+
     def draw(self, screen):
         """在畫面最上層繪製像素風圓形收縮遮罩 (Iris Wipe) 或淡出黑幕"""
+        if self.mode == "FALL" and self.state != "IDLE":
+            self._draw_fall(screen)
+            return
         if self.alpha <= 0.0:
             return
 
@@ -296,26 +432,38 @@ class TransitionManager:
 
 
 def change_map(game, trigger, map_class):
-    """執行實際的地圖切換、清場與玩家重新定位"""
+    """
+    執行實際的地圖切換、清場與玩家重新定位。
+    先建立新地圖；若建立失敗會直接丟出例外，且不會改動 game 的任何狀態
+    (current_map_path / game_map / vfx_group / triggers / 玩家位置都保持原樣)。
+    """
     resolved = (
         game.resolve_map_path(trigger.target_map)
         if hasattr(game, "resolve_map_path")
         else trigger.target_map
     )
+    new_map = map_class(resolved)  # 可能丟例外：此時尚未修改任何狀態
+
     game.current_map_path = resolved
-    game.game_map = map_class(resolved)
+    game.game_map = new_map
     game.player.game_map = game.game_map
 
     new_floor_y = game.get_floor_y() if hasattr(game, "get_floor_y") else 576
     game.player.ground_y = float(new_floor_y)
 
-    if hasattr(game.player, "teleport"):
-        game.player.teleport(trigger.spawn_pos[0], trigger.spawn_pos[1])
-    else:
-        game.player.pos_x, game.player.pos_y = (
-            float(trigger.spawn_pos[0]),
-            float(trigger.spawn_pos[1]),
+    spawn_x = float(trigger.spawn_pos[0])
+    spawn_y = trigger.spawn_pos[1]
+    if spawn_y is None:
+        # 傳送門沒設 spawn_y：用目標地圖在 spawn_x 的地面高度
+        spawn_y = (
+            game.get_floor_y_at(spawn_x) if hasattr(game, "get_floor_y_at") else new_floor_y
         )
+    spawn_y = float(spawn_y)
+
+    if hasattr(game.player, "teleport"):
+        game.player.teleport(spawn_x, spawn_y)
+    else:
+        game.player.pos_x, game.player.pos_y = spawn_x, spawn_y
         if hasattr(game.player, "sync_boxes"):
             game.player.sync_boxes()
 

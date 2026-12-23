@@ -80,10 +80,24 @@ class Player(pygame.sprite.Sprite):
         self.dash_dir = 1
         self.dash_speed = 800.0
         self.air_dash_available = True
+        self.dash_iframe_timer = 0.0
         self._dash_afterimage_timer = 0.0
+
+        # Debug Noclip Flight Mode ([G] key when DEBUG_MODE is active)
+        self.is_flying = False
+        self.fly_speed_mult = 1.9
+        self.fly_boost_mult = 1.6
+
+        # Data-Driven Charm System (Inventory [B] key, persisted per Save Slot)
+        self.owned_charms = []
+        self.equipped_charms = []
+        self.max_charm_slots = 3
+        self.slash_combo_counter = 0
+        self.pending_charm_wave = False
         # Elden Ring–style Crimson Tears Healing Flask (R key, 3 charges, +20% max HP, standing lock)
         self.max_flasks = 3
         self.flasks = 3
+        self.coins = 0  # 金幣：死亡重生不清除，開新遊戲才歸零
         self.is_drinking = False
         self.drink_timer = 0.0
         self.drink_duration = 0.88
@@ -291,13 +305,19 @@ class Player(pygame.sprite.Sprite):
         """Safely teleport player to target world coordinates"""
         self.pos_x = float(x)
         self.pos_y = float(y)
+        self.velocity_x = 0.0
         self.velocity_y = 0.0
         self.knockback_vel_x = 0.0
         self.on_ground = False
         self.on_one_way_platform = False
         self.drop_through_timer = 0.0
         self.is_jumping = False
+        self.is_dashing = False
+        self.dash_timer = 0.0
+        self.is_attacking = False
         self.is_down_slashing = False
+        self.is_drinking = False
+        self.drink_timer = 0.0
         self.air_stay_timer = 0.0
         self.pogo_bounce_count = 0
         self._clear_attack_hitbox()
@@ -376,6 +396,50 @@ class Player(pygame.sprite.Sprite):
         self.animator.play("Drink", force_reset=True)
         self._prev_anim_state = "Drink"
 
+    def toggle_fly(self):
+        self.is_flying = not self.is_flying
+        self.is_dashing = False
+        self.dash_timer = 0.0
+        self.is_drinking = False
+        self.drink_timer = 0.0
+        self.velocity_x = 0.0
+        self.velocity_y = 0.0
+        self.knockback_vel_x = 0.0
+        if not self.is_flying:
+            self.on_ground = False
+        self.sync_boxes()
+        return self.is_flying
+
+    def disable_fly(self):
+        if self.is_flying:
+            self.is_flying = False
+            self.velocity_x = 0.0
+            self.velocity_y = 0.0
+            self.on_ground = False
+            self.sync_boxes()
+
+    def has_charm(self, charm_id):
+        return charm_id in self.equipped_charms
+
+    def grant_charm(self, charm_id):
+        cid = str(charm_id)
+        if cid not in self.owned_charms:
+            self.owned_charms.append(cid)
+            return True
+        return False
+
+    def toggle_equip_charm(self, charm_id):
+        cid = str(charm_id)
+        if cid not in self.owned_charms:
+            return False
+        if cid in self.equipped_charms:
+            self.equipped_charms.remove(cid)
+            return True
+        if len(self.equipped_charms) >= self.max_charm_slots:
+            return False
+        self.equipped_charms.append(cid)
+        return True
+
     def jump(self, down_pressed=None):
         """
         Fixed-height jump & One-Way Platform Drop-Through:
@@ -383,7 +447,7 @@ class Player(pygame.sprite.Sprite):
           starts drop_through_timer = 0.25s and drops smoothly through the platform!
         - Otherwise, if on_ground: launches upward with fixed velocity -jump_velocity.
         """
-        if self.is_drinking:
+        if self.is_drinking or self.is_flying:
             return
         if down_pressed is None:
             keys = pygame.key.get_pressed()
@@ -487,9 +551,12 @@ class Player(pygame.sprite.Sprite):
         self.is_down_slashing = False
         self._clear_attack_hitbox()
 
+        from charms import get_dash_cooldown_mult, get_dash_iframe_bonus
+
         self.is_dashing = True
         self.dash_timer = 0.16
-        self.dash_cooldown = 0.68
+        self.dash_cooldown = round(0.68 * get_dash_cooldown_mult(self), 3)
+        self.dash_iframe_timer = self.dash_timer + get_dash_iframe_bonus(self)
         self._dash_afterimage_timer = 0.0
         self.velocity_y = 0.0
         self.knockback_vel_x = 0.0
@@ -567,8 +634,11 @@ class Player(pygame.sprite.Sprite):
                 if is_buffed
                 else self.active_attack_multiplier
             )
+            from charms import get_attack_damage_mult, get_yamato_params
+
             debug_mult = 3.0 if self.god_mode else 1.0
-            final_damage = round(self.base_attack_damage * mult * debug_mult, 2)
+            charm_mult = get_attack_damage_mult(self)
+            final_damage = round(self.base_attack_damage * mult * charm_mult * debug_mult, 2)
 
             if self.is_down_slashing:
                 down_offset_y = 20.0
@@ -577,6 +647,12 @@ class Player(pygame.sprite.Sprite):
 
                 if not self.spawned_hitbox_this_swing:
                     self.spawned_hitbox_this_swing = True
+                    y_params = get_yamato_params(self)
+                    if y_params is not None:
+                        self.slash_combo_counter += 1
+                        if self.slash_combo_counter >= int(y_params.get("combo_wave_hits", 3)):
+                            self.slash_combo_counter = 0
+                            self.pending_charm_wave = True
 
                     hb_rect = pygame.Rect(0, 0, 80, 60)
                     hb_rect.center = (hb_cx, hb_cy)
@@ -611,6 +687,12 @@ class Player(pygame.sprite.Sprite):
 
                 if not self.spawned_hitbox_this_swing:
                     self.spawned_hitbox_this_swing = True
+                    y_params = get_yamato_params(self)
+                    if y_params is not None:
+                        self.slash_combo_counter += 1
+                        if self.slash_combo_counter >= int(y_params.get("combo_wave_hits", 3)):
+                            self.slash_combo_counter = 0
+                            self.pending_charm_wave = True
 
                     hb_w = 84 if is_buffed else 72
                     hb_h = 62 if is_buffed else 56
@@ -676,7 +758,7 @@ class Player(pygame.sprite.Sprite):
         )
 
     def take_hit(self, hitbox, attacker=None, vfx_group=None):
-        if self.is_teleporting or self.is_dashing:
+        if self.is_teleporting or self.is_dashing or self.is_flying or self.dash_iframe_timer > 0.0:
             return "ignored"
 
         spark_x = (
@@ -706,8 +788,12 @@ class Player(pygame.sprite.Sprite):
                 self.status_text = "PERFECT PARRY!"
                 self.status_timer = 0.95
                 from audio_manager import get_audio
+                from charms import get_yamato_params
 
                 get_audio().play_sfx("perfect_parry")
+                y_params = get_yamato_params(self)
+                if y_params is not None and y_params.get("parry_wave", False):
+                    self.pending_charm_wave = True
 
                 if vfx_group is not None:
                     vfx_group.add(
@@ -961,6 +1047,8 @@ class Player(pygame.sprite.Sprite):
             self.parry_cancel_timer = max(0.0, self.parry_cancel_timer - raw_dt)
         if self.dash_cooldown > 0.0:
             self.dash_cooldown = max(0.0, self.dash_cooldown - raw_dt)
+        if self.dash_iframe_timer > 0.0:
+            self.dash_iframe_timer = max(0.0, self.dash_iframe_timer - raw_dt)
         if self.sans_kr_tick_timer > 0.0:
             self.sans_kr_tick_timer = max(0.0, self.sans_kr_tick_timer - raw_dt)
         if self.kr_flash_timer > 0.0:
@@ -1003,6 +1091,45 @@ class Player(pygame.sprite.Sprite):
         holding_block = bool(mouse_buttons[2])
         if not holding_block and self.is_blocking and self.parry_timer <= 0.0:
             self.stop_block()
+
+        # 2b. Debug Fly / Noclip Mode: 8-direction free flight ignoring gravity & ALL collisions
+        if self.is_flying:
+            fx = 0.0
+            fy = 0.0
+            if keys[pygame.K_a] or keys[pygame.K_LEFT]:
+                fx -= 1.0
+                self.flip = True
+            if keys[pygame.K_d] or keys[pygame.K_RIGHT]:
+                fx += 1.0
+                self.flip = False
+            if keys[pygame.K_w] or keys[pygame.K_UP]:
+                fy -= 1.0
+            if keys[pygame.K_s] or keys[pygame.K_DOWN]:
+                fy += 1.0
+            if fx != 0.0 and fy != 0.0:
+                inv = 0.70710678
+                fx *= inv
+                fy *= inv
+            boost = self.fly_boost_mult if (keys[pygame.K_LSHIFT] or keys[pygame.K_RSHIFT]) else 1.0
+            fly_spd = self.player_speed * self.fly_speed_mult * boost
+            self.velocity_x = fx * fly_spd
+            self.velocity_y = fy * fly_spd
+            self.pos_x += self.velocity_x * raw_dt
+            self.pos_y += self.velocity_y * raw_dt
+            self.holding_move_key = (fx != 0.0 or fy != 0.0)
+            self.on_ground = False
+            self.on_one_way_platform = False
+            self.is_jumping = False
+            self.is_dashing = False
+            self.is_drinking = False
+            self.drop_through_timer = 0.0
+            self.air_stay_timer = 0.0
+            self.animator.play("Jump" if self.holding_move_key else "idle")
+            self.image = self.animator.update_get_image(0.10, dt_scale=raw_dt * 60.0)
+            if self.flip:
+                self.image = pygame.transform.flip(self.image, True, False).convert_alpha()
+            self.sync_boxes()
+            return
 
         # 3. Horizontal movement, Q-Key Dash & gravity
         is_moving = False

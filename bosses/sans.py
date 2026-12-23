@@ -579,12 +579,26 @@ class Sans(BaseBoss):
             )
         self.change_state(BossState.ATTACK_6)
 
+    def _clamp_to_arena_x(self, x, margin=28.0, map_width=None):
+        """Clamp an X coordinate strictly inside [arena_left_x + margin, arena_right_x - margin]."""
+        mw = float(self._last_map_width if map_width is None else map_width)
+        left_b = max(0.0, float(getattr(self, "arena_left_x", 40.0))) + margin
+        right_b = min(mw, float(getattr(self, "arena_right_x", mw - 40.0))) - margin
+        if right_b < left_b:
+            return (left_b + right_b) * 0.5
+        return max(left_b, min(right_b, float(x)))
+
     def _pick_tactical_teleport_spot(self, step_idx, map_width):
         """Pick an in-arena tactical teleport position (behind player, platform, or mid-air)."""
         left_b = float(getattr(self, "arena_left_x", 120.0)) + 90.0
         right_b = min(float(map_width) - 90.0, float(getattr(self, "arena_right_x", map_width - 120.0)) - 90.0)
         if right_b <= left_b + 80.0:
-            left_b, right_b = 140.0, max(260.0, float(map_width) - 140.0)
+            center_x = (
+                float(getattr(self, "arena_left_x", 120.0))
+                + min(float(map_width), float(getattr(self, "arena_right_x", map_width - 120.0)))
+            ) * 0.5
+            left_b = max(28.0, center_x - 80.0)
+            right_b = min(float(map_width) - 28.0, center_x + 80.0)
 
         px = self.target.pos_x if (self.target and self.target.alive()) else (left_b + right_b) * 0.5
         floor_y = float(self.ground_y)
@@ -689,10 +703,11 @@ class Sans(BaseBoss):
                         )
                         self.register_vfx(vfx, vfx_group)
                 else:
-                    # Vertical Ground Bone Wall erupting at player's feet + 2 aimed follow-up bones
+                    # Vertical Ground Bone Wall erupting at player's feet (clamped inside arena) + 2 aimed follow-up bones
                     get_audio().play_sfx("bone_shoot")
+                    trap_cx = self._clamp_to_arena_x(tx, margin=74.0, map_width=map_width)
                     trap = GroundBoneTrapVFX(
-                        center_x=tx,
+                        center_x=trap_cx,
                         ground_y=float(self.ground_y),
                         width=148,
                         bone_height=96,
@@ -860,9 +875,14 @@ class Sans(BaseBoss):
             else:
                 dodge_dir = -self.facing_dir
 
-            if dodge_dir < 0 and self.pos_x < 220.0:
+            left_flip = float(getattr(self, "arena_left_x", 120.0)) + 90.0
+            right_flip = min(
+                float(self._last_map_width),
+                float(getattr(self, "arena_right_x", self._last_map_width - 120.0)),
+            ) - 90.0
+            if dodge_dir < 0 and self.pos_x < left_flip:
                 dodge_dir = 1
-            elif dodge_dir > 0 and self.pos_x > self._last_map_width - 220.0:
+            elif dodge_dir > 0 and self.pos_x > right_flip:
                 dodge_dir = -1
 
             self.dodge_vel_x = dodge_dir * 490.0
@@ -1231,9 +1251,7 @@ class Sans(BaseBoss):
         elif self.dodge_timer > 0.0:
             self.dodge_timer = max(0.0, self.dodge_timer - dt)
             self.pos_x += self.dodge_vel_x * dt
-            min_bx = max(120.0, float(getattr(self, "arena_left_x", 120.0)) + 40.0)
-            max_bx = min(float(map_width - 120), float(getattr(self, "arena_right_x", map_width - 120)) - 40.0)
-            self.pos_x = max(min_bx, min(max_bx, self.pos_x))
+            self.pos_x = self._clamp_to_arena_x(self.pos_x, margin=28.0, map_width=map_width)
             self.dodge_vel_x *= max(0.0, 1.0 - 7.0 * dt)
             self._afterimage_timer += dt
             if self._afterimage_timer >= 0.08:
@@ -1259,9 +1277,7 @@ class Sans(BaseBoss):
             self.face_target()
             move_dir = -1 if self.pos_x > player_x else 1
             self.pos_x += move_dir * self.boss_speed * dt
-            min_bx = max(40.0, float(getattr(self, "arena_left_x", 40.0)) + 40.0)
-            max_bx = min(float(map_width - 40), float(getattr(self, "arena_right_x", map_width - 40)) - 40.0)
-            self.pos_x = max(min_bx, min(max_bx, self.pos_x))
+            self.pos_x = self._clamp_to_arena_x(self.pos_x, margin=28.0, map_width=map_width)
             self.update_vertical_chase_ai(distance, move_dir)
             self.decide_next_action(distance)
 
@@ -1293,6 +1309,9 @@ class Sans(BaseBoss):
             self.velocity_y = 0.0
         else:
             self.apply_physics_and_collisions(dt, old_pos_x, map_width)
+
+        # Strictly clamp Sans inside his configured arena bounds ([arena_left_x, arena_right_x])
+        self.pos_x = self._clamp_to_arena_x(self.pos_x, margin=28.0, map_width=map_width)
 
         # Animation frame update
         anim_state = self.animator.current_state or "idle"

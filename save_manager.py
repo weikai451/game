@@ -1,0 +1,270 @@
+"""
+Local JSON Save Manager (3 Independent Save Slots + Independent Settings).
+
+Files under `<project_root>/saves/`:
+  - slot_1.json / slot_2.json / slot_3.json  (one file per slot for corruption isolation)
+  - settings.json                            (Master / BGM / SFX audio volumes)
+
+All writes use atomic replacement (*.tmp -> flush + fsync -> os.replace).
+"""
+
+import json
+import os
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+SAVE_VERSION = 1
+NUM_SLOTS = 3
+SLOT_IDS = (1, 2, 3)
+
+STATUS_EMPTY = "EMPTY"
+STATUS_VALID = "VALID"
+STATUS_CORRUPTED = "CORRUPTED"
+
+DEFAULT_AUDIO_SETTINGS = {
+    "master": 1.0,
+    "bgm": 1.0,
+    "sfx": 1.0,
+}
+
+SAVES_DIR = Path(__file__).resolve().parent / "saves"
+SETTINGS_FILE = SAVES_DIR / "settings.json"
+
+
+def slot_path(slot_id: int) -> Path:
+    sid = int(slot_id)
+    if sid not in SLOT_IDS:
+        raise ValueError(f"Invalid save slot_id: {slot_id} (expected 1..{NUM_SLOTS})")
+    return SAVES_DIR / f"slot_{sid}.json"
+
+
+def _now_iso() -> str:
+    return datetime.now().astimezone().isoformat()
+
+
+def _atomic_write_json(path: Path, payload: Dict[str, Any]) -> bool:
+    tmp_path = path.with_suffix(path.suffix + ".tmp")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            json.dump(payload, f, indent=2, ensure_ascii=False)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_path, path)
+        return True
+    except Exception as exc:
+        print(f"[SaveManager] Failed atomic write to {path.name}: {exc}")
+        try:
+            if tmp_path.exists():
+                tmp_path.unlink()
+        except Exception:
+            pass
+        return False
+
+
+def _safe_read_json(path: Path) -> Tuple[str, Optional[Dict[str, Any]]]:
+    if not path.exists():
+        return STATUS_EMPTY, None
+    try:
+        raw = path.read_text(encoding="utf-8").strip()
+        if not raw:
+            print(f"[SaveManager] WARNING: {path.name} is empty; marking CORRUPTED.")
+            return STATUS_CORRUPTED, None
+        data = json.loads(raw)
+        if not isinstance(data, dict):
+            print(f"[SaveManager] WARNING: {path.name} root is not a JSON object; marking CORRUPTED.")
+            return STATUS_CORRUPTED, None
+        return STATUS_VALID, data
+    except Exception as exc:
+        print(f"[SaveManager] WARNING: Failed reading {path.name} ({exc}); marking CORRUPTED.")
+        return STATUS_CORRUPTED, None
+
+
+def _validate_slot_data(data: Dict[str, Any]) -> bool:
+    if data.get("version") != SAVE_VERSION:
+        return False
+    player = data.get("player")
+    if not isinstance(player, dict):
+        return False
+    map_path = player.get("map_path")
+    spawn_pos = player.get("spawn_pos")
+    if not isinstance(map_path, str) or not map_path.strip():
+        return False
+    if (
+        not isinstance(spawn_pos, list)
+        or len(spawn_pos) != 2
+        or not all(isinstance(v, (int, float)) for v in spawn_pos)
+    ):
+        return False
+    return True
+
+
+def format_area_label(map_path: str) -> str:
+    name = os.path.basename(str(map_path)).lower()
+    if "tutorial" in name:
+        return "TUTORIAL"
+    if "main_world" in name:
+        return "MAIN WORLD"
+    if "sans_arena" in name:
+        return "JUDGEMENT"
+    if "boss1" in name:
+        return "VERGIL"
+    if "basement" in name:
+        return "SEWER"
+    if "boss2" in name:
+        return "BOSS 2"
+    stem = os.path.splitext(name)[0].replace("_", " ").upper()
+    return stem or "UNKNOWN"
+
+
+def format_play_time(seconds: float) -> str:
+    total = max(0, int(seconds))
+    hours = total // 3600
+    minutes = (total % 3600) // 60
+    return f"{hours:02d}:{minutes:02d}"
+
+
+def format_date_label(iso_str: str) -> str:
+    if not iso_str:
+        return "--"
+    try:
+        dt = datetime.fromisoformat(str(iso_str))
+        return dt.strftime("%Y-%m-%d")
+    except Exception:
+        return str(iso_str)[:10]
+
+
+def load_slot(slot_id: int) -> Tuple[str, Optional[Dict[str, Any]]]:
+    """Return (status, data) where status is EMPTY, VALID, or CORRUPTED."""
+    path = slot_path(slot_id)
+    status, data = _safe_read_json(path)
+    if status != STATUS_VALID or data is None:
+        return status, None
+    if not _validate_slot_data(data):
+        print(f"[SaveManager] WARNING: {path.name} failed schema validation; marking CORRUPTED.")
+        return STATUS_CORRUPTED, None
+    return STATUS_VALID, data
+
+
+def save_slot(slot_id: int, data: Dict[str, Any]) -> bool:
+    """Persist one save slot atomically with version & updated_at metadata."""
+    payload = dict(data)
+    payload["version"] = SAVE_VERSION
+    payload["updated_at"] = _now_iso()
+    payload["play_time_seconds"] = round(max(0.0, float(payload.get("play_time_seconds", 0.0))), 2)
+    path = slot_path(slot_id)
+    ok = _atomic_write_json(path, payload)
+    if ok:
+        print(f"[SaveManager] Saved slot {slot_id} -> {path}")
+    return ok
+
+
+def delete_slot(slot_id: int) -> bool:
+    """Safely remove one save slot JSON file."""
+    path = slot_path(slot_id)
+    try:
+        if path.exists():
+            path.unlink()
+            print(f"[SaveManager] Deleted slot {slot_id} ({path})")
+        return True
+    except Exception as exc:
+        print(f"[SaveManager] Failed deleting slot {slot_id}: {exc}")
+        return False
+
+
+def list_slots() -> List[Dict[str, Any]]:
+    """Return metadata summaries for Save Slots 1..3."""
+    summaries: List[Dict[str, Any]] = []
+    for sid in SLOT_IDS:
+        status, data = load_slot(sid)
+        if status == STATUS_VALID and data is not None:
+            player = data.get("player", {})
+            world = data.get("world", {})
+            bosses = world.get("boss_defeated", {}) if isinstance(world, dict) else {}
+            cp_order = player.get("checkpoint_order")
+            cp_label = f"CP {cp_order}" if cp_order is not None else ""
+            updated_at = str(data.get("updated_at", ""))
+            play_secs = float(data.get("play_time_seconds", 0.0))
+            summaries.append(
+                {
+                    "slot_id": sid,
+                    "status": STATUS_VALID,
+                    "data": data,
+                    "area_label": format_area_label(player.get("map_path", "")),
+                    "cp_label": cp_label,
+                    "boss_sans": bool(bosses.get("sans", False)),
+                    "boss_vergil": bool(bosses.get("vergil", False)),
+                    "play_time_seconds": play_secs,
+                    "play_time_label": format_play_time(play_secs),
+                    "updated_at": updated_at,
+                    "date_label": format_date_label(updated_at),
+                }
+            )
+        else:
+            summaries.append(
+                {
+                    "slot_id": sid,
+                    "status": status,
+                    "data": None,
+                    "area_label": "",
+                    "cp_label": "",
+                    "boss_sans": False,
+                    "boss_vergil": False,
+                    "play_time_seconds": 0.0,
+                    "play_time_label": "--:--",
+                    "updated_at": "",
+                    "date_label": "--",
+                }
+            )
+    return summaries
+
+
+def get_latest_valid_slot_id(slots: Optional[List[Dict[str, Any]]] = None) -> Optional[int]:
+    """Return slot_id with the most recent valid updated_at timestamp, or None."""
+    entries = list_slots() if slots is None else slots
+    valid = [s for s in entries if s.get("status") == STATUS_VALID]
+    if not valid:
+        return None
+    best = max(valid, key=lambda s: str(s.get("updated_at", "")))
+    return int(best["slot_id"])
+
+
+def has_any_valid_save(slots: Optional[List[Dict[str, Any]]] = None) -> bool:
+    return get_latest_valid_slot_id(slots) is not None
+
+
+def _clamp_vol(val: Any, fallback: float = 1.0) -> float:
+    try:
+        return round(max(0.0, min(1.0, float(val))), 2)
+    except Exception:
+        return fallback
+
+
+def load_settings() -> Dict[str, float]:
+    """Load audio settings from saves/settings.json with safe defaults."""
+    status, data = _safe_read_json(SETTINGS_FILE)
+    if status != STATUS_VALID or data is None:
+        return dict(DEFAULT_AUDIO_SETTINGS)
+    audio = data.get("audio")
+    if not isinstance(audio, dict):
+        return dict(DEFAULT_AUDIO_SETTINGS)
+    return {
+        "master": _clamp_vol(audio.get("master", 1.0)),
+        "bgm": _clamp_vol(audio.get("bgm", 1.0)),
+        "sfx": _clamp_vol(audio.get("sfx", 1.0)),
+    }
+
+
+def write_settings(master: float, bgm: float, sfx: float) -> bool:
+    """Persist audio volume settings independently of game save slots."""
+    payload = {
+        "version": SAVE_VERSION,
+        "updated_at": _now_iso(),
+        "audio": {
+            "master": _clamp_vol(master),
+            "bgm": _clamp_vol(bgm),
+            "sfx": _clamp_vol(sfx),
+        },
+    }
+    return _atomic_write_json(SETTINGS_FILE, payload)

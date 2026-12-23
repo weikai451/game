@@ -1,5 +1,6 @@
 import os
 import pygame
+import save_manager
 
 
 class AudioManager:
@@ -61,10 +62,11 @@ class AudioManager:
         self.current_bgm = None
         self._current_bgm_base_vol = 0.40
 
-        # Independent Volume Channels (0.0 .. 1.0), adjustable live from ESC Pause Menu
-        self.master_volume = 1.0
-        self.bgm_volume = 1.0
-        self.sfx_volume = 1.0
+        # Independent Volume Channels (0.0 .. 1.0), persisted in saves/settings.json
+        loaded = save_manager.load_settings()
+        self.master_volume = loaded["master"]
+        self.bgm_volume = loaded["bgm"]
+        self.sfx_volume = loaded["sfx"]
 
         try:
             if not pygame.mixer.get_init():
@@ -94,6 +96,10 @@ class AudioManager:
         elif channel == "sfx":
             self.sfx_volume = clamped
         self.apply_volumes()
+
+    def save_settings(self):
+        """Persist Master / BGM / SFX volumes to saves/settings.json."""
+        save_manager.write_settings(self.master_volume, self.bgm_volume, self.sfx_volume)
 
     def apply_volumes(self):
         """Immediately apply Master * BGM / Master * SFX multipliers to live audio."""

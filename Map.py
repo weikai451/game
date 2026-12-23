@@ -1,9 +1,29 @@
 import os
+import xml.etree.ElementTree as ET
 import pygame
 import pytmx
+import pytmx.util_pygame
 from collision import CollisionSystem
 
 _MAP_TILE_CACHE = {}
+
+
+def _load_tmx_safe(map_path):
+    try:
+        return pytmx.load_pygame(map_path, allow_duplicate_names=True)
+    except AttributeError:
+        # Handle TMX files containing an empty <imagelayer> without an <image> child
+        root = ET.parse(map_path).getroot()
+        for child in list(root):
+            if child.tag == "imagelayer" and child.find("image") is None:
+                root.remove(child)
+        tmx = pytmx.TiledMap(
+            image_loader=pytmx.util_pygame.pygame_image_loader,
+            allow_duplicate_names=True,
+        )
+        tmx.filename = map_path
+        tmx.parse_xml(root)
+        return tmx
 
 
 def _load_cached_tile(path):
@@ -22,7 +42,7 @@ def _load_cached_tile(path):
 class GameMap:
     def __init__(self, map_path):
         self.map_path = map_path
-        self.tmx_data = pytmx.load_pygame(map_path)
+        self.tmx_data = _load_tmx_safe(map_path)
         lower_path = map_path.lower()
         self.is_golden_hall = ("main_world" in lower_path) or ("sans_arena" in lower_path)
         self.is_tutorial_map = "tutorial" in lower_path
@@ -60,46 +80,41 @@ class GameMap:
         self.polygons = []
         self.polygon_bboxes = []
         self.portals = []
+        self.npcs_data = []
 
         self.collision_system = CollisionSystem(self)
         self.show_collision_debug = True
 
-        # Find Collisions object group (case-insensitive)
+        # Find Collisions object group (case-insensitive) and scan object groups for portals
         collision_layer = None
         for layer in self.tmx_data.layers:
-            if (getattr(layer, "name", "") or "").strip().lower() == "collisions":
+            if not isinstance(layer, pytmx.TiledObjectGroup):
+                continue
+            layer_name = (getattr(layer, "name", "") or "").strip().lower()
+            if layer_name == "collisions":
                 collision_layer = layer
-                break
+            elif layer_name == "npcs":
+                for obj in layer:
+                    npc_data = self._extract_npc_data(obj)
+                    if npc_data is not None:
+                        self.npcs_data.append(npc_data)
+            elif layer_name != "checkpoints":
+                for obj in layer:
+                    portal_data = self._extract_portal_data(obj)
+                    if portal_data is not None:
+                        self.portals.append(portal_data)
 
         if collision_layer is not None:
             for obj in collision_layer:
                 if getattr(obj, "name", "") == "starting point":
                     continue
 
-                props = getattr(obj, "properties", {}) or {}
-                target_map = (
-                    props.get("target")
-                    or props.get("target_map")
-                    or props.get("target map")
-                )
-
-                if target_map:
-                    spawn_x = props.get("spawn_x") or props.get("spawn x") or 100
-                    spawn_y = props.get("spawn_y") or props.get("spawn y") or 100
-                    portal_data = {
-                        "rect": pygame.Rect(
-                            round(obj.x),
-                            round(obj.y),
-                            round(obj.width),
-                            round(obj.height),
-                        ),
-                        "target_map": str(target_map),
-                        "spawn_x": float(spawn_x),
-                        "spawn_y": float(spawn_y),
-                        "properties": props,
-                    }
+                portal_data = self._extract_portal_data(obj)
+                if portal_data is not None:
                     self.portals.append(portal_data)
                     continue
+
+                props = getattr(obj, "properties", {}) or {}
 
                 points = getattr(obj, "points", None)
                 if points:
@@ -153,6 +168,88 @@ class GameMap:
                             self.visible_platforms.append(rect)
                     else:
                         self.collisions.append(rect)
+
+    @staticmethod
+    def _extract_npc_data(obj):
+        """
+        Parse a Tiled object on the 'npcs' layer:
+        - name: object name
+        - dialogue: lines separated by '|'
+        - sprite / portrait: optional image paths
+        - type: 'talk' (default) or 'shop'
+        Point objects (no size) become a 40x64 NPC standing on that point.
+        """
+        props = getattr(obj, "properties", {}) or {}
+        name = (getattr(obj, "name", None) or props.get("name") or "NPC").strip()
+        raw_dialogue = str(props.get("dialogue", "") or "")
+        lines = [ln.strip() for ln in raw_dialogue.split("|") if ln.strip()]
+        if not lines:
+            print(f"[Map System] WARNING: NPC '{name}' has no 'dialogue' property.")
+            lines = ["..."]
+
+        w = round(getattr(obj, "width", 0) or 0)
+        h = round(getattr(obj, "height", 0) or 0)
+        if w <= 0 or h <= 0:
+            rect = pygame.Rect(0, 0, 40, 64)
+            rect.midbottom = (round(obj.x), round(obj.y))
+        else:
+            rect = pygame.Rect(round(obj.x), round(obj.y), w, h)
+
+        npc_type = str(
+            props.get("type") or getattr(obj, "type", None) or "talk"
+        ).strip().lower()
+        return {
+            "name": name,
+            "rect": rect,
+            "lines": lines,
+            "sprite": props.get("sprite") or None,
+            "portrait": props.get("portrait") or None,
+            "type": npc_type if npc_type in ("talk", "shop") else "talk",
+        }
+
+    @staticmethod
+    def _extract_portal_data(obj):
+        """Parse a Tiled object into portal metadata if it defines a target map."""
+        props = getattr(obj, "properties", {}) or {}
+        target_map = (
+            props.get("target")
+            or props.get("target_map")
+            or props.get("target map")
+        )
+        if not target_map:
+            return None
+
+        raw_sx = props.get("spawn_x")
+        if raw_sx is None:
+            raw_sx = props.get("spawn x")
+        raw_sy = props.get("spawn_y")
+        if raw_sy is None:
+            raw_sy = props.get("spawn y")
+        obj_name = getattr(obj, "name", None) or props.get("name") or ""
+        # 沒設 spawn_x / spawn_y 時：x 用目標地圖預設出生點 140，
+        # y 留 None，由 Game.handle_map_switch 以 get_floor_y_at(x) 取地面高度。
+        if raw_sx is None or raw_sy is None:
+            print(
+                f"[Map System] WARNING: portal '{obj_name or getattr(obj, 'id', '?')}' -> "
+                f"{target_map} is missing spawn_x/spawn_y; using default "
+                f"(x=140, y=floor). Please add these properties in Tiled."
+            )
+        spawn_x = 140.0 if raw_sx is None else float(raw_sx)
+        spawn_y = None if raw_sy is None else float(raw_sy)
+        return {
+            "id": getattr(obj, "id", None),
+            "name": str(obj_name).strip(),
+            "rect": pygame.Rect(
+                round(obj.x),
+                round(obj.y),
+                round(obj.width),
+                round(obj.height),
+            ),
+            "target_map": str(target_map),
+            "spawn_x": spawn_x,
+            "spawn_y": spawn_y,
+            "properties": props,
+        }
 
     def draw(self, screen, camera_x=0, camera_y=0):
         sw = screen.get_width()
@@ -236,10 +333,14 @@ class GameMap:
                     th = self.gold_floor_tile.get_height()
                     clip_prev = screen.get_clip()
                     screen.set_clip(sr.clip(screen.get_rect()))
-                    start_x = sr.left - (sr.left % tw)
-                    for ty in range(sr.top, sr.bottom, th):
-                        for tx in range(start_x, sr.right, tw):
-                            screen.blit(self.gold_floor_tile, (tx, ty))
+                    # 以「世界座標」對齊磚塊，鏡頭移動時花紋會跟著世界捲動；
+                    # 並且只畫螢幕看得到的範圍
+                    vis_left_world = max(sr.left, 0) + camera_x
+                    vis_right_world = min(sr.right, sw) + camera_x
+                    start_wx = col_rect.left + ((vis_left_world - col_rect.left) // tw) * tw
+                    for ty in range(sr.top, min(sr.bottom, sh), th):
+                        for wx in range(start_wx, vis_right_world, tw):
+                            screen.blit(self.gold_floor_tile, (wx - camera_x, ty))
                     screen.set_clip(clip_prev)
                     # Crisp warm-gold top trim & subtle pillar-base border
                     pygame.draw.line(screen, (250, 214, 122), (sr.left, sr.top), (sr.right, sr.top), 2)
@@ -249,6 +350,7 @@ class GameMap:
                     pygame.draw.rect(screen, (230, 185, 95), (sr.x, sr.y, sr.width, 6))
 
         # 2. Render 3-part pixel-art stone platforms (Golden Marble in main_world / sans_arena, Slate elsewhere)
+        
         for plat in self.visible_platforms:
             sr = plat.move(-camera_x, -camera_y)
             if sr.right < 0 or sr.left > sw or sr.bottom < 0 or sr.top > sh:
