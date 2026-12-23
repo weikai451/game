@@ -10,86 +10,92 @@ PORTRAIT_MAX_SIZE = (84, 84)
 # npc_id -> [(條件, 台詞)]，由上往下，第一個符合的就用；None = 其他情況
 # 條件裡的 f 是 Game.get_story_flags() 回傳的劇情進度
 NPC_DIALOGUE = {
-    "butler": [
+    "butler": [                      # 1F，start 旁（流程 2）
         (lambda f: f["throne_boss_defeated"], [
-            "* The castle is quiet at last. Thank you.",
+            "* It is over. Thank you, hero.",
+        ]),
+        (lambda f: f["boss3_defeated"], [
+            "* Only one enemy is left. It waits on the fourth floor.",
         ]),
         (lambda f: f["has_throne_key"], [
-            "* That is the Throne Key! Hurry to the top floor.",
-            "* The elevator in the clock tower will save you time.",
+            "* The Throne Key! Now go to the third floor.",
         ]),
         (lambda f: f["has_flashlight"], [
-            "* You have been underground?",
-            "* The key should be at the very bottom. Follow the light.",
+            "* A flashlight! Now you can go to the basement.",
         ]),
-        (lambda f: f["visited_f4"], [
-            "* The hallway is too dark, and the throne door is locked?",
-            "* The flashlight and the key are both underground.",
-            "* See the hole in the corner of this hall?",
-            "* The miners used to go down from there.",
+        (lambda f: f["sans_defeated"], [
+            "* The guardian has fallen. Go up to the second floor.",
         ]),
         (None, [
             "* You are finally here.",
-            "* The king is trapped in the throne room on the top floor.",
-            "* But the throne door needs a key. Go upstairs and look around.",
-            "* Oh, and the hole in the corner of this hall... stay away from it.",
+            "* Your goal is the throne room on the top floor.",
+            "* The last enemy waits there, behind a locked door.",
+            "* First, face the guardian in the Judgement Hall ahead.",
         ]),
     ],
-    "merchant": [
-        (lambda f: f["has_flashlight"], [
-            "* You climbed back out of that hole?",
-            "* Things down there are not cheap. Need supplies?",
-        ]),
-        (None, [
-            "* Did you bring enough coins?",
-            "* Potions and weapons are all here.",
-        ]),
-    ],
-    "librarian": [
-        (lambda f: f["opened_f2_chest"], [
-            "* You found that chest?",
-            "* There is also a secret room behind the big clock in the tower.",
-        ]),
-        (lambda f: f["elevator_on"], [
-            "* The elevator is moving again. Much faster from the hall.",
-        ]),
-        (None, [
-            "* The book says the Throne Key is hidden deep under the castle.",
-            "* I think there is something on the highest bookshelf.",
-        ]),
-    ],
-    "knight": [
+    "merchant": [                    # 1F 商店（流程 3），講完照樣開商店
         (lambda f: f["has_throne_key"], [
-            "* ...You really got it.",
-            "* Go in. I will guard the door for you.",
+            "* That key looks important. Stock up before the big fight.",
         ]),
         (lambda f: f["has_flashlight"], [
-            "* You have a light? You can cross the hallway now.",
-            "* But the door still will not open.",
+            "* You found a light! The basement is waiting for you.",
         ]),
         (None, [
-            "* Without the key, no one can enter the throne room.",
-            "* The hallway ahead is pitch black. Do not go without a light.",
+            "* Looking for the Throne Key?",
+            "* I heard the basement may have what you need.",
         ]),
     ],
-    "miner": [
-        (lambda f: f["vergil_defeated"], [
-            "* The exit is open! Now I can go home too.",
-        ]),
-        (lambda f: f["reached_b3"], [
-            "* There is water further down. It will slow you down.",
-            "* Something big guards the key at the very bottom.",
+    "knight": [                      # 1F 地洞前（流程 4、6）
+        (lambda f: f["has_flashlight"], [
+            "* You have a flashlight now.",
+            "* Jump into the hole to go down.",
         ]),
         (None, [
-            "* You fell down here too?",
-            "* Your flashlight points the way you face.",
-            "* Follow the glowing mushrooms and you will not get lost.",
+            "* Stop. It is pitch black down there.",
+            "* You need a flashlight before you go down.",
+            "* Try the second floor first.",
         ]),
     ],
-    "basement_merchant": [
+    "librarian": [                   # 2F boss2 門旁（流程 6、7）
+        (lambda f: f["elevator_on"], [
+            "* The elevator goes straight down to the hole on the first floor.",
+        ]),
+        (lambda f: f["has_flashlight"], [
+            "* You got the flashlight! You can go to the basement now.",
+            "* Turn on the switch on the right, then take the elevator.",
+        ]),
+        (None, [
+            "* A strong swordsman waits behind this door.",
+            "* They say he keeps a flashlight.",
+        ]),
+    ],
+    "guard": [                       # 3F boss3 門旁（流程 11）
+        (lambda f: f["boss3_defeated"], [
+            "* You beat it! The last enemy is on the fourth floor.",
+            "* Use the Throne Key on the door at the far left.",
+        ]),
+        (lambda f: f["boss4_defeated"], [
+            "* You have the key. A strong enemy is behind this door.",
+        ]),
+        (None, [
+            "* This door will not open yet.",
+            "* Find the key underground first.",
+        ]),
+    ],
+    "miner": [                       # B1（流程 8）
+        (lambda f: f["has_throne_key"], [
+            "* You found the key! Go back up to the castle.",
+        ]),
+        (None, [
+            "* You came down with a light? Good.",
+            "* The key may be further down.",
+            "* Something big is waiting on the lowest floor.",
+        ]),
+    ],
+    "basement_merchant": [           # B2
         (None, [
             "* A customer, this far down?",
-            "* Stock up before you go deeper.",
+            "* Something big is behind that door. Stock up first.",
         ]),
     ],
     "tutor": [
@@ -102,7 +108,7 @@ NPC_DIALOGUE = {
 
 # 第二次以後對話、又落在「其他情況」時用的短句
 NPC_SHORT_LINES = {
-    "butler": ["* The throne is at the top. The key is underground."],
+    "butler": ["* The throne room is on the top floor. Start with the hall ahead."],
 }
 
 

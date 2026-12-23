@@ -6,7 +6,8 @@ import pytmx.util_pygame
 from collision import CollisionSystem
 
 _MAP_TILE_CACHE = {}
-PORTAL_BOSSES = ("sans", "vergil")   # 傳送門 require_boss 可以填的值
+PORTAL_BOSSES = ("sans", "vergil", "boss3", "boss4", "boss5")
+CHEST_ITEMS = ("flashlight", "throne_key")   # 寶箱 item 可以填的值   # 傳送門 require_boss 可以填的值
 CAMERA_PLAYER_LINE = 3 / 4           # 鏡頭跟隨：玩家腳底在畫面高度的幾分之幾
 PLACEHOLDER_SIZE = (2560, 1280)      # 暫代地圖的寬、高
 PLACEHOLDER_FLOOR_Y = 1152           # 暫代地圖的地板 y
@@ -21,7 +22,7 @@ MAP_WARNINGS = []     # 照順序存 (地圖檔名, 訊息)，給 tools/check_ma
 EXPECTED_LAYERS = {
     "main_world": {
         "checkpoints": ("在地板表面放點，屬性 order=1（int）", "這張圖沒有存檔點"),
-        "npcs": ("放矩形 40x64（底邊貼地板），屬性 npc_id=butler", "只有程式預設的 NPC"),
+        "npcs": ("放矩形 40x64（底邊貼地板），屬性 npc_id=butler", "這張圖沒有 NPC"),
         "chests": (
             "放矩形 32x32（底邊貼地板），屬性 chest_id=f2_bookshelf、coins=30",
             "這張圖沒有寶箱",
@@ -29,7 +30,7 @@ EXPECTED_LAYERS = {
         "zones": ("放矩形，屬性 zone=flag、flag=visited_f4", "這張圖沒有觸發區、門和開關"),
         "enemies": (
             "在地板表面放點，屬性 enemy=slimer、patrol_range=90、is_outpost=true",
-            "用 Main.py 寫死的小怪位置",
+            "主世界沒有小怪",
         ),
         "start": (
             "在玩家出生的地板表面放一個點（不用填 Name 和屬性）",
@@ -38,45 +39,54 @@ EXPECTED_LAYERS = {
     },
     "basement": {
         "checkpoints": ("在地板表面放點，屬性 order=1（int）", "這張圖沒有存檔點"),
-        "npcs": ("放矩形 40x64（底邊貼地板），屬性 npc_id=miner", "只有程式預設的 NPC"),
+        "npcs": ("放矩形 40x64（底邊貼地板），屬性 npc_id=miner", "這張圖沒有 NPC"),
         "enemies": (
             "在地板表面放點，屬性 enemy=slimer、patrol_range=90、is_outpost=false",
             "地下室沒有小怪",
         ),
     },
+    "boss2_arena": {
+        "chests": (
+            "放矩形 32x32（底邊貼地板），屬性 chest_id=boss2_flashlight、item=flashlight、victory=true",
+            "打倒 Vergil 拿不到手電筒，不能進地下室",
+        ),
+    },
+    "boss3_arena": {
+        "enemies": ("在地板表面放點，屬性 enemy=slimer、patrol_range=200、is_outpost=false",
+                    "一進來就算過關"),
+    },
+    "boss4_arena": {
+        "enemies": ("在地板表面放點，屬性 enemy=slimer、patrol_range=200、is_outpost=false",
+                    "一進來就算過關"),
+        "chests": (
+            "放矩形 32x32（底邊貼地板），屬性 chest_id=boss4_throne_key、item=throne_key、victory=true",
+            "拿不到王座之鑰，打不開 4F 的門",
+        ),
+    },
+    "boss5_arena": {
+        "enemies": ("在地板表面放點，屬性 enemy=slimer、patrol_range=200、is_outpost=false",
+                    "一進來就算過關，馬上進結局"),
+    },
 }
 
-# (npc_id, type, 目前狀況)；預設位置寫在 Main.py 的 DEFAULT_NPCS
+# (npc_id, type, 目前狀況)；NPC 只從 Tiled 的 npcs 圖層來，沒放就不會出現
 EXPECTED_NPC_IDS = {
     "main_world": (
-        ("butler", "talk", "先用程式預設位置"),
-        ("merchant", "shop", "先用程式預設位置"),
+        ("butler", "talk", "不會出現"),
+        ("merchant", "shop", "不會出現"),
         ("librarian", "talk", "不會出現"),
         ("knight", "talk", "不會出現"),
+        ("guard", "talk", "不會出現"),
     ),
     "basement": (
-        ("miner", "talk", "先用程式預設位置"),
-        ("basement_merchant", "shop", "先用程式預設位置"),
+        ("miner", "talk", "不會出現"),
+        ("basement_merchant", "shop", "不會出現"),
     ),
 }
 
 # (zone, flag, 說明, 怎麼放, 目前狀況)；flag=None 表示只看 zone
 EXPECTED_ZONES = {
     "main_world": (
-        (
-            "flag",
-            "visited_f4",
-            "觸發區 flag（visited_f4）",
-            "蓋住 F4 的矩形，屬性 zone=flag、flag=visited_f4",
-            "走到 F4 不會設旗標",
-        ),
-        (
-            "dark_wall",
-            None,
-            "暗走廊隱形牆 dark_wall",
-            "擋住整條走廊高度的矩形（例如 32x160），屬性 zone=dark_wall、requires=has_flashlight",
-            "暗走廊沒有牆擋路",
-        ),
         (
             "door",
             None,
@@ -90,19 +100,19 @@ EXPECTED_ZONES = {
             "elevator_on",
             "電梯開關 switch（elevator_on）",
             "矩形（例如 32x48，底邊貼地板），屬性 zone=switch、flag=elevator_on、"
-            "text=Elevator is on: F1 <-> F3",
+            "text=The elevator is on.",
             "電梯無法啟動",
         ),
-    ),
-    "basement": (
         (
-            "flag",
-            "reached_b3",
-            "觸發區 flag（reached_b3）",
-            "蓋住 B3 的矩形，屬性 zone=flag、flag=reached_b3",
-            "走到 B3 不會設旗標",
+            "elevator",
+            None,
+            "電梯 elevator",
+            "矩形 64x64（底邊貼地板），屬性 zone=elevator、requires=elevator_on、"
+            "spawn_x、spawn_y（float，抵達點腳底）、locked_text=The elevator is off.",
+            "開了開關也不能搭電梯",
         ),
     ),
+    "basement": (),
 }
 
 # target：target 要包含的字；name / require_boss：None 表示不檢查
@@ -112,22 +122,20 @@ EXPECTED_PORTALS = {
             "target": "basement",
             "name": "hole",
             "require_boss": None,
-            "how": "Name=hole、target=basement.tmx、spawn_x、spawn_y（float）",
+            "how": "Name=hole、target=basement.tmx、spawn_x、spawn_y（float）、requires=has_flashlight",
             "now": "不能從地洞進地下室",
         },
     ),
     "basement": (
         {
-            "target": "main_world",
+            "target": "boss4_arena",
             "name": None,
             "require_boss": "vergil",
-            "how": "Name=Exit to Castle、target=main_world.tmx、spawn_x、spawn_y（float）、"
-            "require_boss=vergil",
-            "now": "地下室沒有出口",
+            "how": "target=boss4_arena.tmx、spawn_x、spawn_y（float）、require_boss=vergil",
+            "now": "地下室沒有通往 B2 Boss 的門",
         },
     ),
 }
-
 
 def map_warn(map_path, message):
     """同一張圖、同一句話整場遊戲只印一次，並存進 MAP_WARNINGS。"""
@@ -232,6 +240,7 @@ class GameMap:
         self.collisions = []
         self.collision_rects = self.collisions
         self.platforms = []
+        self.lifts_data = []        # 升降平台（collisions 裡 lift=true 的矩形）
         self.visible_platforms = []
         self.polygons = []
         self.polygon_bboxes = []
@@ -337,8 +346,15 @@ class GameMap:
                         "1",
                         "yes",
                     ) or bool(props.get("one_way", False))
-                    if is_one_way:
+                    is_lift = str(props.get("lift", "")).lower() in ("true", "1", "yes") or bool(
+                        props.get("lift", False)
+                    )
+                    if is_one_way or is_lift:          # 升降平台也是單向平台
                         self.platforms.append(rect)
+                        if is_lift:
+                            lift = self._extract_lift_data(obj, rect, props)
+                            if lift is not None:
+                                self.lifts_data.append(lift)
                         invisible_art = str(props.get("invisible_art", "")).lower() in (
                             "true",
                             "1",
@@ -350,6 +366,35 @@ class GameMap:
                         self.collisions.append(rect)
 
         self._report_missing_map_content()
+
+    def _extract_lift_data(self, obj, rect, props):
+        """collisions 裡 lift=true 的矩形：讀 lift_stops / lift_speed / lift_wait。"""
+        label = f"升降平台（物件 id={getattr(obj, 'id', '?')}）"
+        try:
+            stops = [float(v) for v in str(props.get("lift_stops") or "").split(",") if v.strip()]
+        except ValueError:
+            stops = []
+        if len(stops) < 2:
+            map_warn(
+                self.map_path,
+                f"{label}的 lift_stops 少於兩站或格式不對。"
+                f"請補屬性 lift_stops=2704,2000,1312,624（string，每層地板表面 y，用逗號分開）。"
+                f"目前當成不會動的單向平台。",
+            )
+            return None
+
+        def num(key, default):
+            try:
+                return float(props.get(key))
+            except (TypeError, ValueError):
+                return default
+
+        return {
+            "rect": rect,
+            "stops": stops,
+            "speed": num("lift_speed", 200.0),
+            "wait": num("lift_wait", 1.5),
+        }
 
     @staticmethod
     def _extract_npc_data(obj):
@@ -418,11 +463,23 @@ class GameMap:
                 f"目前用 '{chest_id}'。",
             )
 
+        item = str(props.get("item") or "").strip().lower()
+        if item and item not in CHEST_ITEMS:
+            map_warn(
+                self.map_path,
+                f"寶箱 '{chest_id}' 的 item='{item}' 不認得。"
+                f"請改成 item=flashlight 或 throne_key（string）。目前當成普通金幣寶箱。",
+            )
+            item = ""
+        victory = bool(props.get("victory", False))
+
         try:
             coins = int(props.get("coins"))
         except (TypeError, ValueError):
             coins = -1
-        if coins < 0:
+        if coins < 0 and item:
+            coins = 0   # 放道具的寶箱可以不給金幣
+        elif coins < 0:
             coins = 10
             map_warn(
                 self.map_path,
@@ -437,7 +494,13 @@ class GameMap:
                 f"請刪掉 target，或把物件移到圖層 portals。目前忽略 target。",
             )
 
-        return {"chest_id": chest_id, "coins": coins, "rect": rect}
+        return {
+            "chest_id": chest_id,
+            "coins": coins,
+            "rect": rect,
+            "item": item,
+            "victory": victory,
+        }
 
     def _extract_start(self, layer):
         """物件圖層 start：用第一個物件。點 = 腳底位置；矩形 = 底邊中央。"""
@@ -583,11 +646,11 @@ class GameMap:
             return str(props.get(key) or "").strip()
 
         kind = text_prop("zone").lower()
-        if kind not in ("flag", "dark_wall", "door", "switch"):
+        if kind not in ("flag", "dark_wall", "door", "switch", "elevator", "spike", "breakable"):
             map_warn(
                 self.map_path,
                 f"圖層 zones 的物件 id={obj_id} 的 zone='{kind}' 不認得。"
-                f"請改成 zone=flag、dark_wall、door 或 switch（string）。目前略過這個物件。",
+                f"請改成 zone=flag、dark_wall、door、switch、elevator、spike 或 breakable（string）。目前略過這個物件。",
             )
             return None
         label = f"圖層 zones 的 {kind}（物件 id={obj_id}）"
@@ -602,8 +665,12 @@ class GameMap:
             return None
 
         requires = text_prop("requires")
-        if kind in ("dark_wall", "door") and not requires:
-            requires = "has_flashlight" if kind == "dark_wall" else "has_throne_key"
+        if kind in ("dark_wall", "door", "elevator") and not requires:
+            requires = {
+                "dark_wall": "has_flashlight",
+                "door": "has_throne_key",
+                "elevator": "elevator_on",
+            }[kind]
             map_warn(
                 self.map_path,
                 f"{label}缺少 requires。請補屬性 requires={requires}（string）。"
@@ -611,6 +678,13 @@ class GameMap:
             )
 
         locked_text = text_prop("locked_text")
+        if kind == "elevator" and not locked_text:
+            locked_text = "The elevator is off."
+            map_warn(
+                self.map_path,
+                f"{label}缺少 locked_text。請補屬性 locked_text={locked_text}（string）。"
+                f"目前用這句預設文字。",
+            )
         if kind == "door" and not locked_text:
             locked_text = "You need the Throne Key." if requires == "has_throne_key" else "It is locked."
             map_warn(
@@ -646,10 +720,35 @@ class GameMap:
                 f"請刪掉 target，或把物件移到圖層 portals。目前忽略 target。",
             )
 
+        # 電梯：抵達點 spawn_x / spawn_y（腳底座標），缺一個就不能用
+        spawn = None
+        if kind == "elevator":
+            try:
+                spawn = (float(props.get("spawn_x")), float(props.get("spawn_y")))
+            except (TypeError, ValueError):
+                map_warn(
+                    self.map_path,
+                    f"{label}缺少 spawn_x 或 spawn_y。請補屬性 spawn_x=4200、spawn_y=2704"
+                    f"（float，抵達點腳底座標）。目前略過這台電梯。",
+                )
+                return None
+
+        try:
+            damage = int(props.get("damage", 10))   # 尖刺扣幾滴血；沒填用 10
+        except (TypeError, ValueError):
+            damage = 10
+        try:
+            hits = max(1, int(props.get("hits", 3)))   # 可破壞牆要打幾下；沒填用 3
+        except (TypeError, ValueError):
+            hits = 3
+
         return {
             "id": obj_id,
             "zone": kind,
             "rect": rect,
+            "spawn": spawn,
+            "damage": damage,
+            "hits": hits,
             "flag": flag,
             "requires": requires,
             "locked_text": locked_text,
@@ -749,7 +848,7 @@ class GameMap:
             map_warn(
                 self.map_path,
                 f"傳送門 '{obj_name or getattr(obj, 'id', '?')}' 的 require_boss='{require_boss}' 不認得。"
-                f"請改成 require_boss=sans 或 vergil（string）。目前當成沒有設定。",
+                f"請改成 require_boss=sans / vergil / boss3 / boss4 / boss5（string）。目前當成沒有設定。",
             )
             require_boss = ""   # 不認得的 Boss 永遠打不倒，留著會讓門永遠不開
         spawn_x = 140.0 if raw_sx is None else float(raw_sx)
@@ -767,6 +866,8 @@ class GameMap:
             "spawn_x": spawn_x,
             "spawn_y": spawn_y,
             "require_boss": require_boss,
+            # 例如地洞 requires=has_flashlight：旗標是 True 才打得開；沒填就不限制
+            "requires": str(props.get("requires") or "").strip(),
             "properties": props,
         }
 
