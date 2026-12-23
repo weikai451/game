@@ -10,6 +10,15 @@ PORTRAIT_MAX_SIZE = (84, 84)
 # npc_id -> [(條件, 台詞)]，由上往下，第一個符合的就用；None = 其他情況
 # 條件裡的 f 是 Game.get_story_flags() 回傳的劇情進度
 NPC_DIALOGUE = {
+    "old_king": [                    # 4F 王座前（最後一段劇情）
+        (None, [
+            "* ...You made it. I have waited a long time.",
+            "* I was the king of this castle, long ago.",
+            "* The thing that took my throne is waiting behind that wall.",
+            "* Break the wall behind my throne, then go through.",
+            "* I cannot fight anymore. But you can.",
+        ]),
+    ],
     "butler": [                      # 1F，start 旁（流程 2）
         (lambda f: f["throne_boss_defeated"], [
             "* It is over. Thank you, hero.",
@@ -48,7 +57,7 @@ NPC_DIALOGUE = {
     "knight": [                      # 1F 地洞前（流程 4、6）
         (lambda f: f["has_flashlight"], [
             "* You have a flashlight now.",
-            "* Jump into the hole to go down.",
+            "* Stand on the hole and press E to go down.",
         ]),
         (None, [
             "* Stop. It is pitch black down there.",
@@ -109,6 +118,7 @@ NPC_DIALOGUE = {
 # 第二次以後對話、又落在「其他情況」時用的短句
 NPC_SHORT_LINES = {
     "butler": ["* The throne room is on the top floor. Start with the hall ahead."],
+    "old_king": ["* Break the wall behind the throne. Good luck."],
 }
 
 
@@ -154,7 +164,7 @@ def _palette_for(name):
     return body, trim
 
 
-def _draw_placeholder_figure(w, h, name, is_shop=False):
+def _draw_placeholder_figure(w, h, name, is_shop=False, is_king=False):
     """Simple pixel person: body rectangle + head + eyes (used when no sprite is given)."""
     w, h = max(16, int(w)), max(24, int(h))
     surf = pygame.Surface((w, h), pygame.SRCALPHA)
@@ -164,7 +174,8 @@ def _draw_placeholder_figure(w, h, name, is_shop=False):
 
     head_h = int(h * 0.34)
     head_w = int(w * 0.70)
-    head = pygame.Rect((w - head_w) // 2, 6, head_w, head_h)
+    head_top = 10 if is_king else 6          # 國王往下移，頭上才放得下王冠
+    head = pygame.Rect((w - head_w) // 2, head_top, head_w, head_h)
     body = pygame.Rect(2, head.bottom, w - 4, h - head.bottom - 6)
     legs_y = h - 6
 
@@ -189,6 +200,15 @@ def _draw_placeholder_figure(w, h, name, is_shop=False):
         pygame.draw.rect(surf, (110, 75, 40), (head.x + 3, head.y - 6, head_w - 6, 6))
         pygame.draw.circle(surf, (255, 210, 70), (w // 2, body.y + body.height // 2), 4)
         pygame.draw.circle(surf, outline, (w // 2, body.y + body.height // 2), 4, 1)
+    if is_king:
+        # Old king's ghost: gold crown + see-through body
+        gold, gold_dark = (255, 210, 70), (170, 120, 30)
+        base = pygame.Rect(head.x + 1, head.y - 5, head_w - 2, 5)
+        pygame.draw.rect(surf, gold, base)
+        for px in (base.x, base.centerx - 2, base.right - 4):
+            pygame.draw.rect(surf, gold, (px, base.y - 4, 4, 4))
+        pygame.draw.rect(surf, gold_dark, base, 1)
+        surf.set_alpha(170)
     return surf
 
 
@@ -235,7 +255,8 @@ class NPC(pygame.sprite.Sprite):
             self.image = _fit(loaded, max(self.rect.width * 3, 1), self.rect.height)
         else:
             self.image = _draw_placeholder_figure(
-                self.rect.width, self.rect.height, self.name, self.npc_type == "shop"
+                self.rect.width, self.rect.height, self.name, self.npc_type == "shop",
+                is_king=self.npc_id == "old_king",
             )
         self.image_flipped = pygame.transform.flip(self.image, True, False)
 

@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<map version="1.10" tiledversion="1.12.2" orientation="orthogonal" renderorder="right-down" width="400" height="190" tilewidth="16" tileheight="16" infinite="0" nextlayerid="58" nextobjectid="189">
+<map version="1.10" tiledversion="1.12.2" orientation="orthogonal" renderorder="right-down" width="400" height="190" tilewidth="16" tileheight="16" infinite="0" nextlayerid="58" nextobjectid="204">
  <imagelayer id="23" name="圖像圖層 4" offsetx="-48" offsety="2080">
   <image source="../Background/Gemini_Generated_Image_8oir3f8oir3f8oir.jpg" width="1680" height="713"/>
  </imagelayer>
@@ -219,7 +219,7 @@
     <property name="target" value="boss3_arena.tmx"/>
    </properties>
   </object>
-  <object id="113" name="To Final Boss" x="3200" y="496" width="96" height="128">
+  <object id="113" name="To Final Boss" x="720" y="496" width="96" height="128">
    <properties>
     <property name="require_boss" value="boss3"/>
     <property name="spawn_x" type="int" value="280"/>
@@ -230,16 +230,16 @@
   <object id="126" name="Left Lift" x="24" y="2000" width="288" height="16">
    <properties>
     <property name="lift" type="bool" value="true"/>
-    <property name="lift_stops" value="2000,1312"/>
     <property name="lift_speed" type="float" value="200"/>
+    <property name="lift_stops" value="2000,1312"/>
     <property name="lift_wait" type="float" value="1.5"/>
    </properties>
   </object>
   <object id="127" name="Right Lift" x="6200" y="2704" width="144" height="16">
    <properties>
     <property name="lift" type="bool" value="true"/>
-    <property name="lift_stops" value="2704,2000,1312,624"/>
     <property name="lift_speed" type="float" value="200"/>
+    <property name="lift_stops" value="2704,2000,1312,624"/>
     <property name="lift_wait" type="float" value="1.5"/>
    </properties>
   </object>
@@ -248,6 +248,7 @@
     <property name="one_way" type="bool" value="true"/>
    </properties>
   </object>
+  <object id="189" name="Throne Dais" x="960" y="560" width="300" height="64"/>
  </objectgroup>
  <objectgroup id="56" name="start">
   <object id="112" x="192" y="2656" width="48" height="48">
@@ -292,7 +293,7 @@
     <property name="order" type="int" value="6"/>
    </properties>
   </object>
-  <object id="106" x="4256" y="528" width="56" height="96">
+  <object id="106" x="3712" y="528" width="56" height="96">
    <properties>
     <property name="order" type="int" value="8"/>
    </properties>
@@ -300,6 +301,11 @@
   <object id="188" x="6060" y="528" width="56" height="96">
    <properties>
     <property name="order" type="int" value="9"/>
+   </properties>
+  </object>
+  <object id="203" x="2560" y="528" width="56" height="96">
+   <properties>
+    <property name="order" type="int" value="10"/>
    </properties>
   </object>
  </objectgroup>
@@ -340,7 +346,7 @@
     <property name="coins" type="int" value="40"/>
    </properties>
   </object>
-  <object id="186" name="Throne Chest" x="3600" y="592" width="32" height="32">
+  <object id="186" name="Throne Chest" x="928" y="592" width="32" height="32">
    <properties>
     <property name="chest_id" value="f4_throne"/>
     <property name="coins" type="int" value="100"/>
@@ -348,7 +354,7 @@
   </object>
  </objectgroup>
  <objectgroup id="55" name="zones">
-  <object id="108" x="4384" y="480" width="96" height="144">
+  <object id="108" x="3888" y="480" width="96" height="144">
    <properties>
     <property name="locked_text" value="You need the Throne Key."/>
     <property name="requires" value="has_throne_key"/>
@@ -444,15 +450,15 @@
   </object>
   <object id="164" name="Rocks" x="3880" y="784" width="40" height="528">
    <properties>
-    <property name="interval" type="float" value="2.0"/>
+    <property name="interval" type="float" value="2"/>
     <property name="offset" type="float" value="0"/>
     <property name="zone" value="rockfall"/>
    </properties>
   </object>
   <object id="165" name="Rocks" x="4080" y="784" width="40" height="528">
    <properties>
-    <property name="interval" type="float" value="2.0"/>
-    <property name="offset" type="float" value="1.0"/>
+    <property name="interval" type="float" value="2"/>
+    <property name="offset" type="float" value="1"/>
     <property name="zone" value="rockfall"/>
    </properties>
   </object>
@@ -516,6 +522,57 @@
     <property name="zone" value="pendulum"/>
    </properties>
   </object>
+  <object id="190" name="Spikes" x="2700" y="608" width="400" height="16">
+   <properties>
+    <property name="damage" type="int" value="10"/>
+    <property name="zone" value="spike"/>
+   </properties>
+  </object>
+  <object id="191" name="Crumble" x="2730" y="560" width="64" height="16">
+   <properties>
+    <property name="zone" value="crumble"/>
+   </properties>
+  </object>
+  <object id="192" name="Crumble" x="2830" y="560" width="64" height="16">
+   <properties>
+    <property name="zone" value="crumble"/>
+   </properties>
+  </object>
+  <object id="193" name="Crumble" x="2930" y="560" width="64" height="16">
+   <properties>
+    <property name="zone" value="crumble"/>
+   </properties>
+  </object>
+  <object id="194" name="Crumble" x="3030" y="560" width="64" height="16">
+   <properties>
+    <property name="zone" value="crumble"/>
+   </properties>
+  </object>
+  <object id="195" name="Chandelier" x="2846" y="120" width="32" height="504">
+   <properties>
+    <property name="interval" type="float" value="1.8"/>
+    <property name="offset" type="float" value="0"/>
+    <property name="zone" value="rockfall"/>
+   </properties>
+  </object>
+  <object id="196" name="Chandelier" x="2946" y="120" width="32" height="504">
+   <properties>
+    <property name="interval" type="float" value="1.8"/>
+    <property name="offset" type="float" value="0.9"/>
+    <property name="zone" value="rockfall"/>
+   </properties>
+  </object>
+  <object id="197" name="Ambush Room" x="1500" y="200" width="1000" height="424">
+   <properties>
+    <property name="zone" value="ambush"/>
+   </properties>
+  </object>
+  <object id="198" name="Throne Wall" x="832" y="400" width="48" height="224">
+   <properties>
+    <property name="hits" type="int" value="5"/>
+    <property name="zone" value="breakable"/>
+   </properties>
+  </object>
  </objectgroup>
  <objectgroup id="40" name="npcs">
   <object id="114" name="Butler" x="300" y="2640" width="40" height="64">
@@ -548,10 +605,16 @@
     <property name="type" value="talk"/>
    </properties>
   </object>
-  <object id="187" name="Merchant" x="3900" y="560" width="40" height="64">
+  <object id="187" name="Merchant" x="3520" y="560" width="40" height="64">
    <properties>
     <property name="npc_id" value="merchant"/>
     <property name="type" value="shop"/>
+   </properties>
+  </object>
+  <object id="202" name="Old King" x="1090" y="496" width="40" height="64">
+   <properties>
+    <property name="npc_id" value="old_king"/>
+    <property name="type" value="talk"/>
    </properties>
   </object>
  </objectgroup>
@@ -652,6 +715,30 @@
     <property name="enemy" value="slimer"/>
     <property name="is_outpost" type="bool" value="false"/>
     <property name="patrol_range" type="int" value="90"/>
+   </properties>
+  </object>
+  <object id="199" name="Ambush Slime" x="1710" y="544" width="80" height="80">
+   <properties>
+    <property name="ambush" type="bool" value="true"/>
+    <property name="enemy" value="slimer"/>
+    <property name="is_outpost" type="bool" value="false"/>
+    <property name="patrol_range" type="int" value="120"/>
+   </properties>
+  </object>
+  <object id="200" name="Ambush Slime" x="1960" y="544" width="80" height="80">
+   <properties>
+    <property name="ambush" type="bool" value="true"/>
+    <property name="enemy" value="slimer"/>
+    <property name="is_outpost" type="bool" value="false"/>
+    <property name="patrol_range" type="int" value="120"/>
+   </properties>
+  </object>
+  <object id="201" name="Ambush Slime" x="2210" y="544" width="80" height="80">
+   <properties>
+    <property name="ambush" type="bool" value="true"/>
+    <property name="enemy" value="slimer"/>
+    <property name="is_outpost" type="bool" value="false"/>
+    <property name="patrol_range" type="int" value="120"/>
    </properties>
   </object>
  </objectgroup>

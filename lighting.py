@@ -13,6 +13,18 @@ FLASHLIGHT_BEAM_BRIGHTNESS = 0.85  # 光束亮度 (0~1)
 FLASHLIGHT_BEAM_GAP = 8            # 光束起點距離玩家中心 (px)
 SMALL_LIGHT_RADIUS = 75            # 存檔點 / 傳送門 / NPC 小光半徑
 SMALL_LIGHT_CORE = 0.2
+TORCH_GLOW_COLOR = (90, 45, 10)     # 火把的暖色光暈（疊加在畫面上，越大越橘）
+GLOW_BASE_RADIUS = 96
+
+
+def _build_glow(r, color):
+    """彩色光暈：中心最亮，往外淡掉；用 BLEND_RGB_ADD 疊上去。"""
+    s = pygame.Surface((r * 2, r * 2))
+    s.fill((0, 0, 0))
+    for rr in range(r, 0, -2):
+        k = 1.0 - _smoothstep(0.0, 1.0, rr / r)
+        pygame.draw.circle(s, tuple(int(c * k) for c in color), (r, r), rr)
+    return s
 
 
 def _smoothstep(e0, e1, x):
@@ -61,6 +73,8 @@ class FlashlightOverlay:
         self.small_base = _build_circle(SMALL_LIGHT_RADIUS, darkness, SMALL_LIGHT_CORE)
         self._cache = {}   # (kind, w, h, flip) -> scaled surface
         self.lights = []
+        self.glows = []
+        self._glow_bases = {}   # color -> 光暈底圖
         self.open_progress = 1.0
         self.t = 0.0
 
@@ -69,6 +83,12 @@ class FlashlightOverlay:
 
     def add_light(self, screen_x, screen_y, radius=SMALL_LIGHT_RADIUS):
         self.lights.append((int(screen_x), int(screen_y), int(radius)))
+
+    def add_glow(self, screen_x, screen_y, radius, color=TORCH_GLOW_COLOR, cut=True):
+        """彩色光源：cut=True 時先照開黑暗，再疊一層彩色光暈（火把、水晶、蘑菇…）。"""
+        if cut:
+            self.lights.append((int(screen_x), int(screen_y), int(radius)))
+        self.glows.append((int(screen_x), int(screen_y), int(radius), tuple(color)))
 
     def _scaled(self, kind, base, w, h, flip=False):
         w, h = max(2, int(w)), max(2, int(h))
@@ -124,3 +144,12 @@ class FlashlightOverlay:
         self.lights.clear()
 
         target.blit(self.dark, (0, 0))
+        for gx, gy, r, color in self.glows:         # 彩色光暈疊在黑幕上面
+            base = self._glow_bases.get(color)
+            if base is None:
+                base = self._glow_bases[color] = _build_glow(GLOW_BASE_RADIUS, color)
+            d = r * 2 * (0.94 + 0.06 * math.sin(self.t * 7.0 + gx * 0.01))
+            glow = self._scaled(("g", color), base, d, d)
+            target.blit(glow, (gx - glow.get_width() // 2, gy - glow.get_height() // 2),
+                        special_flags=pygame.BLEND_RGB_ADD)
+        self.glows.clear()

@@ -148,6 +148,7 @@ ZONE_DEBUG_COLORS = {
     "elevator": (120, 200, 255),
     "spike": (255, 60, 160),
     "breakable": (200, 140, 255),
+    "crystal": (90, 230, 255),      # 水晶礦：青色框
 }
 CRACK = (40, 34, 44)
 BREAK_SHAKE_TIME = 0.15
@@ -182,7 +183,8 @@ class Zone:
         self.name = data["name"]
         self.spawn = data.get("spawn")    # 電梯抵達點 (x, 腳底 y)
         self.damage = data.get("damage", 10)   # 尖刺傷害
-        self.max_hits = data.get("hits", 3)    # 可破壞牆要打幾下
+        self.max_hits = data.get("hits", 3)    # 可破壞牆 / 水晶礦要打幾下
+        self.coins = data.get("coins", 6)      # 水晶礦打碎掉幾枚金幣
         self.hits_left = self.max_hits
         self.shake_timer = 0.0
         self.debris = []                   # 碎石 [x, y, vx, vy, size]
@@ -209,7 +211,7 @@ class Zone:
         elif self.kind == "elevator":
             self.is_on = bool(flags.get(self.requires, False))
             self.can_interact = near
-        elif self.kind == "breakable":
+        elif self.kind in ("breakable", "crystal"):
             self.shake_timer = max(0.0, self.shake_timer - dt)
             if self.debris_timer > 0.0:
                 self.debris_timer -= dt
@@ -220,7 +222,7 @@ class Zone:
 
     def hit(self):
         """被玩家攻擊一下；打碎時回傳 True。"""
-        if self.kind != "breakable" or self.opened:
+        if self.kind not in ("breakable", "crystal") or self.opened:
             return False
         self.hits_left -= 1
         self.shake_timer = BREAK_SHAKE_TIME
@@ -250,6 +252,9 @@ class Zone:
             return            # 尖刺不顯示 [E]
         elif self.kind == "breakable":
             self._draw_breakable(screen, r, camera_x, camera_y)
+            return
+        elif self.kind == "crystal":
+            self._draw_crystal(screen, r, camera_x, camera_y)
             return
         else:
             return
@@ -319,6 +324,28 @@ class Zone:
                 pygame.draw.rect(screen, STONE, piece)
                 pygame.draw.rect(screen, OUTLINE, piece, 1)
 
+    def _draw_crystal(self, screen, r, camera_x, camera_y):
+        """水晶礦：幾根發光的水晶柱；被打會搖、出現裂痕，打碎後碎片落下。"""
+        if not self.opened:
+            if self.shake_timer > 0.0:
+                r = r.move(random.choice((-2, 2)), 0)
+            base = r.bottom
+            for fx, fh, fw in ((0.2, 0.6, 0.35), (0.5, 1.0, 0.42), (0.8, 0.7, 0.35)):
+                cx = r.x + int(r.width * fx)
+                w = max(4, int(r.width * fw / 2))
+                top = base - int(r.height * fh)
+                pts = [(cx - w, base), (cx - w, top + w), (cx, top), (cx + w, top + w), (cx + w, base)]
+                pygame.draw.polygon(screen, CRYSTAL, pts)
+                pygame.draw.line(screen, CRYSTAL_LIGHT, (cx - w + 2, base - 2), (cx - w + 2, top + w), 1)
+                pygame.draw.polygon(screen, CRYSTAL_DARK, pts, 1)
+            taken = self.max_hits - self.hits_left
+            for i in range(taken):
+                x = r.left + (i + 1) * r.width // (self.max_hits + 1)
+                pygame.draw.lines(screen, OUTLINE, False, [(x, r.top + 6), (x - 3, r.centery), (x + 2, r.bottom - 4)], 1)
+        elif self.debris_timer > 0.0:
+            for x, y, _vx, _vy, size in self.debris:
+                pygame.draw.rect(screen, CRYSTAL, (int(x - camera_x), int(y - camera_y), size, size))
+
     def _draw_spikes(self, screen, r):
         """一排像素三角尖刺，底邊貼著矩形底部，每根寬 16。"""
         for x in range(r.left, r.right - 1, 16):
@@ -342,7 +369,7 @@ class Zone:
         pygame.draw.polygon(screen, lamp, [(cx - 5, top), (cx + 5, top), (cx, top + 6)])
 
     def draw_debug(self, screen, camera_x, camera_y):
-        color = ZONE_DEBUG_COLORS[self.kind]
+        color = ZONE_DEBUG_COLORS.get(self.kind, (255, 255, 255))   # 新種類忘了加顏色也不會當掉，用白框
         pygame.draw.rect(screen, color, self.rect.move(-camera_x, -camera_y), 2)
         if self.kind in ("door", "switch", "elevator"):
             pygame.draw.rect(
@@ -574,6 +601,240 @@ class Rockfall:
             pygame.draw.rect(screen, ROCK_DARK, (int(x - camera_x), int(y - camera_y), size, size))
 
 
+GATE_IRON = (74, 76, 92)
+GATE_TIP = (150, 154, 170)
+
+
+class AmbushRoom:
+    """
+    zones 的 zone=ambush：玩家走進矩形 → 左右兩邊落下鐵柵欄、伏擊小怪出現；
+    全部打倒才打開，之後不再觸發。
+    """
+
+    GATE_W = 16
+    TRIGGER_MARGIN = 64      # 玩家中心離左右邊至少這麼遠才觸發（柵欄不會壓到人）
+
+    def __init__(self, data, zone_key, cleared=False):
+        r = pygame.Rect(data["rect"])
+        self.rect = r
+        self.zone_key = zone_key
+        self.state = "cleared" if cleared else "idle"   # idle / active / cleared
+        self.gates = [
+            pygame.Rect(r.left, r.top, self.GATE_W, r.height),
+            pygame.Rect(r.right - self.GATE_W, r.top, self.GATE_W, r.height),
+        ]
+        self.mobs = []
+        self.drop = 0.0          # 柵欄落下動畫 0→1
+
+    def should_trigger(self, player_rect):
+        inner = self.rect.inflate(-2 * self.TRIGGER_MARGIN, 0)
+        return self.state == "idle" and inner.collidepoint(player_rect.center)
+
+    def update(self, dt):
+        if self.state == "active":
+            self.drop = min(1.0, self.drop + dt * 4.0)
+        else:
+            self.drop = 0.0
+
+    def draw(self, screen, camera_x, camera_y):
+        if self.state != "active":
+            return
+        for g in self.gates:
+            r = g.move(-camera_x, -camera_y)
+            h = max(8, int(r.height * self.drop))
+            pygame.draw.rect(screen, GATE_IRON, (r.x, r.y, r.width, 8))          # 上面的橫樑
+            for x in range(r.x + 2, r.right - 1, 6):                             # 直的鐵條
+                pygame.draw.line(screen, GATE_IRON, (x, r.y), (x, r.y + h), 3)
+                pygame.draw.polygon(screen, GATE_TIP, [(x - 2, r.y + h - 4), (x + 2, r.y + h - 4), (x, r.y + h + 2)])
+            pygame.draw.rect(screen, OUTLINE, (r.x, r.y, r.width, h), 1)
+
+
+TORCH_IRON = (60, 58, 70)
+TORCH_WOOD = (110, 72, 40)
+FLAME_OUT = (255, 120, 30)
+FLAME_MID = (255, 190, 60)
+FLAME_CORE = (255, 245, 190)
+
+
+class Torch:
+    """zones 的 zone=torch：牆上的火把，按 [E] 點亮；點亮後一直亮著、照開地下室的黑暗。"""
+
+    def __init__(self, data, zone_key, lit=False):
+        self.rect = pygame.Rect(data["rect"])
+        self.zone_key = zone_key
+        self.radius = data.get("radius", 160.0)
+        self.flag = data.get("flag", "")
+        self.lit = bool(lit)
+        self.interaction_rect = self.rect.inflate(56, 48)
+        self.can_interact = False
+        self.t = random.uniform(0.0, 6.0)      # 每支火把跳動不同步
+
+    def update(self, dt, player_rect):
+        self.t += dt
+        self.can_interact = (not self.lit) and self.interaction_rect.colliderect(player_rect)
+
+    def draw(self, screen, camera_x, camera_y, font):
+        r = self.rect.move(-camera_x, -camera_y)
+        cx = r.centerx
+        # 木柄 + 鐵架
+        pygame.draw.rect(screen, TORCH_WOOD, (cx - 3, r.centery - 2, 6, r.bottom - r.centery + 2))
+        pygame.draw.rect(screen, TORCH_IRON, (cx - 8, r.centery - 4, 16, 6))
+        pygame.draw.rect(screen, OUTLINE, (cx - 8, r.centery - 4, 16, 6), 1)
+        top = r.centery - 4
+        if self.lit:
+            # 三層火焰，跟著時間跳動
+            sway = math.sin(self.t * 9.0) * 2
+            h = 16 + math.sin(self.t * 13.0) * 3
+            for col, scale in ((FLAME_OUT, 1.0), (FLAME_MID, 0.7), (FLAME_CORE, 0.4)):
+                w = 9 * scale
+                pts = [(cx - w, top), (cx + w, top), (cx + sway * scale, top - h * scale)]
+                pygame.draw.polygon(screen, col, pts)
+        else:
+            # 熄滅：一縷煙
+            for i in range(3):
+                y = top - 4 - ((self.t * 18 + i * 7) % 20)
+                x = cx + math.sin(self.t * 2 + i) * 3
+                pygame.draw.circle(screen, (90, 90, 100), (int(x), int(y)), 2)
+        if self.can_interact:
+            draw_floating_prompt_box(
+                screen, self.rect.centerx, self.rect.top - 14, camera_x, camera_y,
+                "[E]", font, border_color=(255, 160, 60),
+            )
+
+
+MUSHROOM_STEM = (210, 200, 180)
+MUSHROOM_CAP = (70, 200, 190)
+MUSHROOM_CAP_DARK = (30, 120, 120)
+MUSHROOM_SPOT = (200, 255, 245)
+
+
+class BouncePad:
+    """zones 的 zone=bounce：發光蘑菇。單向平台，站上去就往上彈（power＝彈起速度 px/s）。"""
+
+    def __init__(self, data):
+        self.rect = pygame.Rect(data["rect"])
+        self.power = data.get("power", 950.0)
+        self.squash = 0.0
+        self.t = random.uniform(0.0, 6.0)
+
+    def update(self, dt):
+        self.t += dt
+        self.squash = max(0.0, self.squash - dt)
+
+    def draw(self, screen, camera_x, camera_y):
+        r = self.rect.move(-camera_x, -camera_y)
+        k = self.squash / 0.25                      # 剛彈完會被壓扁一下
+        cap_h = max(6, int(r.height * (0.75 - 0.3 * k)))
+        cap = pygame.Rect(r.x - int(4 * k), r.bottom - cap_h - 6, r.width + int(8 * k), cap_h)
+        pygame.draw.rect(screen, MUSHROOM_STEM, (r.centerx - 6, r.bottom - 8, 12, 8))
+        pygame.draw.ellipse(screen, MUSHROOM_CAP, cap)
+        pygame.draw.ellipse(screen, MUSHROOM_CAP_DARK, cap, 2)
+        glow = 0.5 + 0.5 * math.sin(self.t * 3.0)
+        spot = tuple(int(c * (0.7 + 0.3 * glow)) for c in MUSHROOM_SPOT)
+        for fx in (0.25, 0.5, 0.75):
+            pygame.draw.circle(screen, spot, (cap.x + int(cap.width * fx), cap.y + cap.height // 2), 3)
+        pygame.draw.ellipse(screen, OUTLINE, cap, 1)
+
+
+WATER_COLOR = (40, 110, 200, 120)
+WATER_TOP = (150, 210, 255)
+POISON_COLOR = (70, 170, 40, 140)
+POISON_TOP = (170, 255, 110)
+
+
+class Liquid:
+    """zones 的 zone=water / poison：矩形上緣＝水面。泡進去移動變慢；毒沼還會持續扣血。"""
+
+    def __init__(self, data):
+        self.rect = pygame.Rect(data["rect"])
+        self.kind = data["zone"]
+        self.damage = data.get("damage", 5)
+        self.t = random.uniform(0.0, 6.0)
+        self.bubbles = []                      # 毒沼泡泡 [x, y, size]
+        self._surf = None
+
+    def update(self, dt):
+        self.t += dt
+        if self.kind == "poison":
+            if random.random() < dt * 3.0:
+                self.bubbles.append([random.uniform(self.rect.left + 6, self.rect.right - 6),
+                                     float(self.rect.bottom - 4), random.choice((2, 3, 4))])
+            for b in self.bubbles:
+                b[1] -= 30 * dt
+            self.bubbles = [b for b in self.bubbles if b[1] > self.rect.top + 2]
+
+    def draw(self, screen, camera_x, camera_y):
+        r = self.rect.move(-camera_x, -camera_y)
+        if self._surf is None or self._surf.get_size() != r.size:
+            self._surf = pygame.Surface(r.size, pygame.SRCALPHA)
+        self._surf.fill(WATER_COLOR if self.kind == "water" else POISON_COLOR)
+        screen.blit(self._surf, r.topleft)
+        top_col = WATER_TOP if self.kind == "water" else POISON_TOP
+        pts = [(x, r.top + 2 + math.sin(self.t * 3.0 + x * 0.08) * 2) for x in range(r.left, r.right + 1, 8)]
+        if len(pts) >= 2:
+            pygame.draw.lines(screen, top_col, False, pts, 2)
+        for x, y, size in self.bubbles:
+            pygame.draw.circle(screen, top_col, (int(x - camera_x), int(y - camera_y)), size, 1)
+
+
+BRIDGE_COLOR = (150, 220, 255)
+BRIDGE_EDGE = (220, 245, 255)
+
+
+class LightBridge:
+    """
+    zones 的 zone=light_bridge：只有被光照到（手電筒、點亮的火把）才出現、踩得到的單向平台。
+    rect 在 solid 時才放進 game_map.platforms（由 Main 處理）。
+    """
+
+    FADE_SPEED = 6.0
+
+    def __init__(self, data):
+        self.rect = pygame.Rect(data["rect"])
+        self.alpha = 0.0
+        self.solid = False
+        self.t = random.uniform(0.0, 6.0)
+        self._surf = None
+
+    @property
+    def state(self):
+        """給小地圖用：看不到時當成 broken，不畫。"""
+        return "solid" if self.solid else "broken"
+
+    def update(self, dt, lit):
+        """回傳 'on'（變成踩得到）、'off'（消失）或 None。"""
+        self.t += dt
+        target = 1.0 if lit else 0.0
+        step = self.FADE_SPEED * dt
+        self.alpha = min(target, self.alpha + step) if self.alpha < target else max(target, self.alpha - step)
+        was = self.solid
+        self.solid = self.alpha > 0.5
+        if self.solid and not was:
+            return "on"
+        if was and not self.solid:
+            return "off"
+        return None
+
+    def draw(self, screen, camera_x, camera_y):
+        if self.alpha <= 0.02:
+            return
+        r = self.rect.move(-camera_x, -camera_y)
+        if self._surf is None or self._surf.get_size() != r.size:
+            self._surf = pygame.Surface(r.size, pygame.SRCALPHA)
+        shimmer = 0.8 + 0.2 * math.sin(self.t * 5.0)
+        a = int(200 * self.alpha * shimmer)
+        self._surf.fill((*BRIDGE_COLOR, a // 2))
+        pygame.draw.rect(self._surf, (*BRIDGE_EDGE, a), self._surf.get_rect(), 2)
+        for x in range(6, r.width - 4, 14):                 # 一格一格的光磚
+            pygame.draw.line(self._surf, (*BRIDGE_EDGE, a // 2), (x, 2), (x, r.height - 3), 1)
+        screen.blit(self._surf, r.topleft)
+
+
+CRYSTAL = (110, 230, 255)
+CRYSTAL_DARK = (40, 120, 170)
+CRYSTAL_LIGHT = (220, 250, 255)
+
+
 class Lift:
     """
     Moving one-way platform from Tiled (collisions rect with lift=true):
@@ -618,3 +879,29 @@ class Lift:
         old_top = self.rect.top
         self.rect.top = round(self.y)
         return self.rect.top - old_top
+
+
+SIGN_WOOD = (128, 92, 58)
+SIGN_DARK = (80, 56, 36)
+
+
+class Sign:
+    """zones 的 zone=sign：木頭告示牌，玩家走近就在上面顯示 text。"""
+
+    def __init__(self, data):
+        self.rect = pygame.Rect(data["rect"])
+        self.text = data.get("text", "")
+        self.near = False
+
+    def update(self, player_rect):
+        self.near = self.rect.inflate(160, 80).colliderect(player_rect)
+
+    def draw(self, screen, camera_x, camera_y, font):
+        r = self.rect.move(-camera_x, -camera_y)
+        pygame.draw.rect(screen, SIGN_DARK, (r.centerx - 2, r.top + 12, 4, r.height - 12))   # 柱子
+        board = pygame.Rect(r.x, r.y, r.width, 18)
+        pygame.draw.rect(screen, SIGN_WOOD, board)                                          # 板子
+        pygame.draw.rect(screen, SIGN_DARK, board, 1)
+        if self.near and self.text:
+            draw_floating_prompt_box(screen, self.rect.centerx, self.rect.top - 8,
+                                     camera_x, camera_y, self.text, font)

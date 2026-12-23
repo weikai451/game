@@ -16,6 +16,7 @@ from Settings import (
     PARRY_ZOOM_SCALE,
     PARRY_ZOOM_RECOVERY_SPEED,
     PLAYER_IFRAME_DURATION,
+    PLAYER_SPEED,
     get_pixel_font,
 )
 from Game_state import State
@@ -36,7 +37,11 @@ from dialogue_system import DialogueBox
 from npc import NPC, NPC_DIALOGUE
 from shop import Shop, apply_saved_upgrades
 from pickups import spawn_coin_burst, update_coins
-from world_objects import Chest, Zone, Lift, CrumblePlatform, Pendulum, Rockfall
+from world_objects import (
+    Chest, Zone, Lift, CrumblePlatform, Pendulum, Rockfall, AmbushRoom,
+    Torch, BouncePad, Liquid, LightBridge, Sign,
+)
+from ambient import CaveAmbience
 import Player
 from lighting import FlashlightOverlay
 from minimap import Minimap
@@ -95,6 +100,16 @@ ROCK_BOUNCE = 220.0          # 被落石砸到往上彈的速度 (px/s)
 FALL_DAMAGE_HEIGHT = 600.0   # 落差超過這個高度 (px) 落地就扣血（約一層樓）
 FALL_DAMAGE_PER_STEP = 10    # 每 FALL_DAMAGE_HEIGHT 扣幾滴血
 FALL_TELEPORT_JUMP = 200.0   # 一幀位置跳超過這麼多 = 傳送 / 換圖 / 重生，不算墜落
+LIQUID_SLOW = 0.5            # 泡在水 / 毒沼裡的移動速度倍率
+LIQUID_MAX_FALL = 220.0      # 泡在水裡最快往下沉的速度 (px/s)
+POISON_TICK = 0.8            # 毒沼每隔幾秒扣一次血
+LIGHT_REVEAL_RADIUS = 120.0  # 玩家身邊多遠內的光之橋會被照出來 (px)
+TORCH_GLOW = (90, 45, 10)    # 火把光暈顏色
+CRYSTAL_GLOW = (20, 70, 90)  # 水晶礦光暈顏色
+MUSHROOM_GLOW = (15, 60, 55) # 發光蘑菇光暈顏色
+POISON_GLOW = (25, 55, 10)   # 毒沼光暈顏色
+BRIDGE_GLOW = (30, 50, 70)   # 光之橋光暈顏色
+SIGN_GLOW = (60, 40, 15)     # 告示牌光暈顏色
 ZONE_MSG_TIME = 2.0   # 門、開關的提示文字顯示幾秒
 
 
@@ -256,6 +271,14 @@ class Game:
         self.pendulums = []
         self.rockfalls = []
         self.pogo_orbs = []
+        self.ambushes = []
+        self.torches = []
+        self.signs = []
+        self.bounce_pads = []
+        self.liquids = []
+        self.light_bridges = []
+        self.ambience = CaveAmbience()
+        self._poison_timer = 0.0
         self._fall_peak_y = None      # 這次在空中的最高點（y 越小越高）
         self._fall_last_y = None
         self.opened_doors = set()    # 打開過的門，死亡重生不清除，開新遊戲才清除
@@ -565,13 +588,21 @@ class Game:
             if need:
                 trigger.unlocked = bool(flags.get(need, False))
 
+    def _hole_under_player(self):
+        """玩家站在哪個地洞上（不管有沒有解鎖）。"""
+        pr = self.player.collision_rect
+        for t in self.triggers:
+            if t.trigger_mode == "hole_jump" and t.rect.colliderect(pr):
+                return t
+        return None
+
     def _locked_hole_under_player(self):
         """玩家站在一個還沒打開（缺旗標）的地洞上時回傳它。"""
         player_rect = self.player.collision_rect
         for trigger in self.triggers:
             if (
                 getattr(trigger, "requires_flag", "")
-                and not trigger.unlocked
+                and not trigger.is_open()
                 and trigger.rect.colliderect(player_rect)
             ):
                 return trigger
@@ -634,6 +665,8 @@ class Game:
         if enemies_data:
             specs = []
             for data in enemies_data:
+                if data.get("ambush"):        # 伏擊房觸發時才生（_start_ambush）
+                    continue
                 if data["enemy"] != "slimer":
                     map_warn(
                         self.current_map_path,
@@ -706,6 +739,12 @@ class Game:
                 mob._clear_contact_hitbox()
             mob.kill()
         self.regular_enemies.empty()
+        # 伏擊中死掉 / 重生：柵欄打開、回到還沒觸發（打完的不會再來）
+        for a in self.ambushes:
+            if a.state == "active":
+                a.state = "idle"
+                a.mobs = []
+                self._set_ambush_gates(a, False)
 
         cleared_ids = self.saved_cleared_enemies.get(self.map_name(), set())
         self.regular_enemy_spawns = self._get_regular_enemy_spawn_specs()
@@ -1049,6 +1088,51 @@ class Game:
             for orb in old_orbs:
                 orb.kill()
             self._rebuild_sprite_groups()
+        # 伏擊房
+        for a in self.ambushes:
+            self._set_ambush_gates(a, False)
+        self.ambushes = []
+        ambush_enemies = [e for e in getattr(self.game_map, "enemies_data", []) if e.get("ambush")]
+        for d in self.game_map.zones_data:
+            if d["zone"] != "ambush":
+                continue
+            key = f"{self.map_name()}:{d['id']}"
+            room = AmbushRoom(d, key, cleared=key in self.opened_doors)
+            if not any(room.rect.collidepoint(e["x"], e["y"] - 1) for e in ambush_enemies):
+                map_warn(
+                    self.current_map_path,
+                    f"伏擊房（zones 物件 id={d['id']}）裡面沒有伏擊小怪。請在圖層 enemies 的這個矩形裡"
+                    f"放史萊姆，加屬性 ambush=true（bool）。目前這間伏擊房不會觸發。",
+                )
+                room.state = "cleared"
+            self.ambushes.append(room)
+        for e in ambush_enemies:
+            if not any(a.rect.collidepoint(e["x"], e["y"] - 1) for a in self.ambushes):
+                map_warn(
+                    self.current_map_path,
+                    f"圖層 enemies 的小怪（物件 id={e['id']}）有 ambush=true，但不在任何伏擊房裡。"
+                    f"請把它移進 zones 的 zone=ambush 矩形，或改成 ambush=false。目前它不會出現。",
+                )
+        # 地下室的東西：火把（點過的記在 opened_doors）、發光蘑菇、水 / 毒沼、光之橋
+        zd = self.game_map.zones_data
+        self.signs = [Sign(d) for d in zd if d["zone"] == "sign"]
+        self.torches = []
+        for d in zd:
+            if d["zone"] == "torch":
+                key = f"{self.map_name()}:{d['id']}"
+                self.torches.append(Torch(d, key, lit=d.get("lit") or key in self.opened_doors))
+        for pad in self.bounce_pads:
+            self._set_platform(pad.rect, False)
+        self.bounce_pads = [BouncePad(d) for d in zd if d["zone"] == "bounce"]
+        for pad in self.bounce_pads:
+            self._set_platform(pad.rect, True)
+        self.liquids = [Liquid(d) for d in zd if d["zone"] in ("water", "poison")]
+        for lb in self.light_bridges:
+            self._set_platform(lb.rect, False)
+        self.light_bridges = [LightBridge(d) for d in zd if d["zone"] == "light_bridge"]
+        self.ambience.reset()
+        self._poison_timer = 0.0
+        self.player.player_speed = PLAYER_SPEED
         self.zone_msg_timer = 0.0
         self._update_zone_walls()
         self._fall_peak_y = None
@@ -1073,6 +1157,57 @@ class Game:
                     half = pr.width / 2
                     player.pos_x = max(lift.rect.left + half, min(lift.rect.right - half, player.pos_x))
                 player.sync_boxes()
+
+    def _set_ambush_gates(self, room, on):
+        """伏擊房兩邊的柵欄放進 / 拿出 collisions（用 is 比對）。"""
+        walls = self.game_map.collisions
+        for gate in room.gates:
+            idx = next((i for i, w in enumerate(walls) if w is gate), None)
+            if on and idx is None:
+                walls.append(gate)
+            elif not on and idx is not None:
+                del walls[idx]
+
+    def _start_ambush(self, room):
+        """柵欄關上，房間裡 ambush=true 的史萊姆出現。"""
+        room.state = "active"
+        room.mobs = []
+        self._set_ambush_gates(room, True)
+        for data in getattr(self.game_map, "enemies_data", []):
+            if not data.get("ambush") or not room.rect.collidepoint(data["x"], data["y"] - 1):
+                continue
+            mob = Slimer(
+                self.player,
+                start_x=data["x"],
+                ground_y=data["y"],
+                game_map=self.game_map,
+                patrol_range=data["patrol_range"],
+            )
+            mob.spawn_id = f"{self.map_name()}:enemy_{data['id']}"
+            mob.is_outpost = False
+            self.regular_enemies.add(mob)
+            room.mobs.append(mob)
+            if self.vfx_group is not None:
+                self.vfx_group.add(PortalTeleportVFX(data["x"], data["y"]))
+        self._rebuild_sprite_groups()
+        self._show_zone_message("AMBUSH!")
+        self.audio.play_sfx("encounter")
+        self.screen_shake_timer = 0.3
+        self.screen_shake_intensity = 5.0
+        print(f"[Ambush] Started {room.zone_key}: {len(room.mobs)} slimes")
+
+    def _update_ambushes(self, dt):
+        for room in self.ambushes:
+            room.update(dt)
+            if room.should_trigger(self.player.collision_rect):
+                self._start_ambush(room)
+            elif room.state == "active" and all(getattr(m, "hp", 0) <= 0 for m in room.mobs):
+                room.state = "cleared"
+                self._set_ambush_gates(room, False)
+                self.opened_doors.add(room.zone_key)     # 打完就記住，重生也不再觸發
+                self._show_zone_message("The gates open.")
+                self.audio.play_sfx("level_clear")
+                print(f"[Ambush] Cleared {room.zone_key}")
 
     def _set_platform(self, rect, on):
         """把 rect 放進 / 拿出 game_map.platforms（用 is 比對，不會刪到一樣大小的別的平台）。"""
@@ -1100,7 +1235,8 @@ class Game:
         """Create Zone objects from the current map's Tiled 'zones' object layer."""
         zones = []
         for data in self.game_map.zones_data:
-            if data["zone"] in ("crumble", "pendulum", "rockfall", "pogo_orb"):   # 另外處理（self.crumbles 等）
+            if data["zone"] in ("crumble", "pendulum", "rockfall", "pogo_orb", "ambush",
+                                "torch", "bounce", "water", "poison", "light_bridge", "sign"):   # 另外處理（self.crumbles 等）
                 continue
             zone_key = f"{self.map_name()}:{data['id']}"
             zones.append(Zone(data, zone_key, opened=zone_key in self.opened_doors))
@@ -1147,7 +1283,7 @@ class Game:
 
     def _hit_breakable_walls(self):
         """玩家的攻擊判定框打到可破壞牆：扣一下，打碎就打開路。"""
-        walls = [z for z in self.zones if z.kind == "breakable" and not z.opened]
+        walls = [z for z in self.zones if z.kind in ("breakable", "crystal") and not z.opened]
         if not walls:
             return
         for hb in self.active_hitboxes:
@@ -1161,11 +1297,116 @@ class Game:
                     self.opened_doors.add(wall.zone_key)
                     self._update_zone_walls()
                     self.audio.play_sfx("jce_shatter")
+                    if wall.kind == "crystal" and wall.coins > 0:    # 水晶礦：掉金幣
+                        spawn_coin_burst(wall.rect.centerx, wall.rect.top, self.game_map,
+                                         self.coins_group, count=wall.coins)
                     self.screen_shake_timer = 0.25
                     self.screen_shake_intensity = 4.0
                     print(f"[Zone] Breakable wall broken: {wall.zone_key}")
                 else:
                     self.audio.play_sfx("hit")
+
+    def _light_torch(self, torch):
+        """點亮火把；同一組（同 flag）全部亮了就設旗標。"""
+        torch.lit = True
+        torch.can_interact = False
+        self.opened_doors.add(torch.zone_key)
+        self.audio.play_sfx("checkpoint_heal")
+        print(f"[Torch] Lit {torch.zone_key}")
+        if torch.flag and all(t.lit for t in self.torches if t.flag == torch.flag):
+            if not self.flags.get(torch.flag, False):
+                self.flags[torch.flag] = True
+                self._show_zone_message("All the torches are lit.")
+                self.audio.play_sfx("level_clear")
+                print(f"[Torch] Group done: '{torch.flag}' = True")
+
+    def _is_lit(self, rect):
+        """rect 有沒有被光照到：玩家身邊、手電筒光束、點亮的火把。不是地下室就一律算亮。"""
+        if not self.is_basement():
+            return True
+        p = self.player
+        cx, cy = p.hurtbox.center
+        nx = max(rect.left, min(cx, rect.right))
+        ny = max(rect.top, min(cy, rect.bottom))
+        if math.hypot(nx - cx, ny - cy) <= LIGHT_REVEAL_RADIUS:
+            return True
+        facing = -1 if getattr(p, "flip", False) else 1
+        for px in (rect.left, rect.centerx, rect.right):          # 手電筒光束（扇形）
+            dx = (px - cx) * facing
+            dy = rect.centery - cy
+            if 8 <= dx <= 360 and abs(dy) <= 14 + 96 * dx / 360:
+                return True
+        for t in self.torches:
+            if t.lit:
+                tx, ty = t.rect.center
+                nx = max(rect.left, min(tx, rect.right))
+                ny = max(rect.top, min(ty, rect.bottom))
+                if math.hypot(nx - tx, ny - ty) <= t.radius:
+                    return True
+        return False
+
+    def _update_cave_objects(self, dt, raw_dt):
+        """玩家更新之前：火把、蘑菇、水、光之橋、氣氛粒子。"""
+        pr = self.player.collision_rect
+        for sign in self.signs:
+            sign.update(pr)
+        for torch in self.torches:
+            was_in = torch.can_interact
+            torch.update(dt, pr)
+            if not was_in and torch.can_interact:
+                self.audio.play_sfx("prompt_pop")
+        for pad in self.bounce_pads:
+            pad.update(dt)
+        for liquid in self.liquids:
+            liquid.update(dt)
+        for lb in self.light_bridges:
+            event = lb.update(dt, self._is_lit(lb.rect))
+            if event == "on":
+                self._set_platform(lb.rect, True)
+            elif event == "off":
+                self._set_platform(lb.rect, False)
+        hb = self.player.hurtbox
+        in_liquid = any(l.rect.colliderect(hb) for l in self.liquids)
+        self.player.player_speed = PLAYER_SPEED * (LIQUID_SLOW if in_liquid else 1.0)
+        if self.is_basement():
+            w, h = self.world_surface.get_size()
+            self.ambience.update(raw_dt, self.camera_x, self.camera_y, w, h)
+
+    def _after_player_cave(self, dt):
+        """玩家更新之後：踩到蘑菇就彈起來；泡在水裡下沉變慢；毒沼持續扣血。"""
+        p = self.player
+        pr = p.collision_rect
+        for pad in self.bounce_pads:
+            if (
+                p.on_ground
+                and abs(pr.bottom - pad.rect.top) <= 2
+                and pr.right > pad.rect.left
+                and pr.left < pad.rect.right
+            ):
+                p.velocity_y = -pad.power
+                p.on_ground = False
+                p.on_one_way_platform = False
+                p.is_jumping = True
+                p.pogo_bounce_count = 0
+                p.air_dash_available = True
+                pad.squash = 0.25
+                self.audio.play_sfx("slime_hop")
+        hb = p.hurtbox
+        if any(l.rect.colliderect(hb) for l in self.liquids) and p.velocity_y > LIQUID_MAX_FALL:
+            p.velocity_y = LIQUID_MAX_FALL
+        poison = [l for l in self.liquids if l.kind == "poison" and l.rect.colliderect(hb)]
+        if poison and p.player_hp > 0 and not p.is_teleporting:
+            self._poison_timer -= dt
+            if self._poison_timer <= 0.0:
+                self._poison_timer = POISON_TICK
+                dmg = max(l.damage for l in poison)
+                if not p.god_mode:
+                    p.player_hp = max(0, p.player_hp - dmg)
+                    p.status_text = f"-{dmg} HP"
+                    p.status_timer = 0.6
+                    self.audio.play_sfx("player_death" if p.player_hp <= 0 else "player_hurt")
+        else:
+            self._poison_timer = 0.0      # 一踏進去就馬上扣第一下
 
     def _check_fall_damage(self):
         """從一層樓以上（FALL_DAMAGE_HEIGHT）掉下來落地就扣血；傳送、換圖、重生不算。"""
@@ -1714,11 +1955,26 @@ class Game:
                 print(f"[Chest] Opened '{chest.chest_id}': +{coins} coins")
                 return
 
+        # 1b2. 火把（[E] 點亮）
+        for torch in self.torches:
+            if torch.can_interact:
+                self._light_torch(torch)
+                return
+
         # 1c. Door / Switch Interaction
         for zone in self.zones:
             if zone.can_interact:
                 self._interact_zone(zone)
                 return
+
+        # 1d. 地洞：站在上面按 [E] 下去
+        hole = self._hole_under_player()
+        if hole is not None and self.transition_cooldown <= 0.0:
+            if hole.is_open():
+                self.begin_map_transition(hole)
+            else:
+                self._show_zone_message("It's too dark to go down.")
+            return
 
         # 2. Portal Interaction ([E] Enter Portal)
         if self.transition_cooldown <= 0.0:
@@ -1760,7 +2016,7 @@ class Game:
         for trigger in self.triggers:
             was_in = trigger.can_interact
             trigger.update(raw_dt, player_rect)
-            if not was_in and trigger.can_interact and trigger.unlocked:
+            if not was_in and trigger.can_interact and trigger.is_open():
                 self.audio.play_sfx("prompt_pop")
 
     def _first_visible_checkpoint(self):
@@ -2060,6 +2316,7 @@ class Game:
                     if event.key in (pygame.K_F1, pygame.K_TAB):
                         self.debug_mode = not self.debug_mode
                         self.player.god_mode = self.debug_mode
+                        MapTrigger.debug_open = self.debug_mode
                         state_str = (
                             "ON (God Mode Enabled)" if self.debug_mode else "OFF"
                         )
@@ -2581,6 +2838,10 @@ class Game:
         # 4f. 下劈水晶球（上下浮動）
         for orb in self.pogo_orbs:
             orb.update(scaled_dt)
+        # 4g. 伏擊房
+        self._update_ambushes(scaled_dt)
+        # 4h. 地下室：火把、蘑菇、水、光之橋、氣氛粒子
+        self._update_cave_objects(scaled_dt, raw_dt)
 
         # 5. Update Player (lock player controls during Boss INTRO cutscene or Pre-Boss Dialogue)
         if self.dialogue_box.active:
@@ -2605,7 +2866,8 @@ class Game:
                 map_width=self.game_map.width,
             )
 
-        # 5b. 墜落傷害
+        # 5b. 蘑菇彈跳、水 / 毒沼；墜落傷害
+        self._after_player_cave(scaled_dt)
         self._check_fall_damage()
 
         # 6. Update Checkpoints & Portals interaction zones
@@ -2746,6 +3008,7 @@ class Game:
             if trigger.require_boss and not self._portal_boss_pending(trigger):
                 trigger.unlock(self.vfx_group)
         self._sync_hole_locks()
+        MapTrigger.debug_open = self.debug_mode      # DEBUG 模式：傳送門、地洞全開
 
         # 8. Update VFX & Hitboxes
         for vfx in list(self.vfx_group):
@@ -2849,6 +3112,16 @@ class Game:
                 pend.draw(self.world_surface, self.camera_x, self.camera_y)
             for rf in self.rockfalls:
                 rf.draw(self.world_surface, self.camera_x, self.camera_y)
+            for room in self.ambushes:
+                room.draw(self.world_surface, self.camera_x, self.camera_y)
+            for lb in self.light_bridges:
+                lb.draw(self.world_surface, self.camera_x, self.camera_y)
+            for pad in self.bounce_pads:
+                pad.draw(self.world_surface, self.camera_x, self.camera_y)
+            for torch in self.torches:
+                torch.draw(self.world_surface, self.camera_x, self.camera_y, self.font_prompt)
+            for sign in self.signs:
+                sign.draw(self.world_surface, self.camera_x, self.camera_y, self.font_prompt)
             show_npc_prompt = not self.dialogue_box.active and self._can_talk_to_npcs()
             for npc in self.npcs:
                 npc.draw(
@@ -2867,6 +3140,19 @@ class Game:
                         self.font_prompt,
                         boss=self.boss,
                     )
+                # 地洞：上方浮動的向下箭頭（青＝可以下去、暗紅＝還不行），站上去顯示 [E] Go down
+                for t in self.triggers:
+                    if t.trigger_mode != "hole_jump":
+                        continue
+                    bob = int(math.sin(pygame.time.get_ticks() / 250) * 4)
+                    cx = t.rect.centerx - self.camera_x
+                    top = t.rect.top - 40 + bob - self.camera_y
+                    color = (90, 230, 255) if t.is_open() else (150, 60, 60)
+                    pygame.draw.polygon(self.world_surface, color,
+                                        [(cx - 10, top), (cx + 10, top), (cx, top + 12)])
+                    if t.rect.colliderect(self.player.collision_rect):
+                        draw_floating_prompt_box(self.world_surface, t.rect.centerx, t.rect.top - 52,
+                                                 self.camera_x, self.camera_y, "[E] Go down", self.font_prompt)
 
             # 3. Perfect Parry background dimming layer
             if self.screen_dim_timer > 0.0 or self.time_scale < 0.95:
@@ -2908,6 +3194,8 @@ class Game:
                     mob.draw_hp_bar(self.world_surface, self.camera_x, self.camera_y)
             for coin in self.coins_group:
                 coin.draw(self.world_surface, self.camera_x, self.camera_y)
+            for liquid in self.liquids:          # 水面蓋在角色腳上
+                liquid.draw(self.world_surface, self.camera_x, self.camera_y)
 
             # 5b. Floating '[E] Talk' prompt above peaceful Sans before battle starts
             if (
@@ -2937,6 +3225,27 @@ class Game:
 
             # 7b. Basement flashlight darkness (world_surface only -> zoom applies; HUD stays bright)
             if self.is_basement() and not self.debug_mode:
+                self.ambience.draw_dust(self.world_surface, self.camera_x, self.camera_y)
+                cam = (self.camera_x, self.camera_y)
+                for sign in self.signs:
+                    self.flashlight.add_glow(sign.rect.centerx - cam[0], sign.rect.centery - cam[1], 50, SIGN_GLOW)
+                for torch in self.torches:
+                    if torch.lit:
+                        self.flashlight.add_glow(torch.rect.centerx - cam[0], torch.rect.centery - cam[1],
+                                                 torch.radius, TORCH_GLOW)
+                for z in self.zones:
+                    if z.kind == "crystal" and not z.opened:
+                        self.flashlight.add_glow(z.rect.centerx - cam[0], z.rect.centery - cam[1], 70, CRYSTAL_GLOW)
+                for pad in self.bounce_pads:
+                    self.flashlight.add_glow(pad.rect.centerx - cam[0], pad.rect.centery - cam[1], 60, MUSHROOM_GLOW)
+                for liquid in self.liquids:
+                    if liquid.kind == "poison":
+                        self.flashlight.add_glow(liquid.rect.centerx - cam[0], liquid.rect.centery - cam[1],
+                                                 max(60, liquid.rect.width // 2), POISON_GLOW, cut=False)
+                for lb in self.light_bridges:
+                    if lb.solid:
+                        self.flashlight.add_glow(lb.rect.centerx - cam[0], lb.rect.centery - cam[1], 60,
+                                                 BRIDGE_GLOW, cut=False)
                 for cp in self.checkpoints:
                     if cp.hidden:
                         continue
@@ -2966,6 +3275,7 @@ class Game:
                     shake_dy,
                     getattr(self, "_last_dt", 1 / 60),
                 )
+                self.ambience.draw_fireflies(self.world_surface, self.camera_x, self.camera_y)
 
             # 8. Floating combat feedback text above Player (Tutorial only to keep Boss combat clean!)
             if self.is_tutorial and self.player.status_timer > 0.0 and self.player.status_text:
@@ -3041,7 +3351,8 @@ class Game:
             if not self.is_boss_arena() and not self.is_boss_intro_active():
                 self.minimap.draw(
                     self.screen, self.game_map, self.player, self.camera_x, self.camera_y,
-                    lifts=self.lifts, crumbles=self.crumbles,
+                    lifts=self.lifts, crumbles=self.crumbles + self.light_bridges,
+                    torches=self.torches,
                 )
 
             if self.tutorial_manager is not None:

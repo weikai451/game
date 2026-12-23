@@ -77,6 +77,7 @@ EXPECTED_NPC_IDS = {
         ("librarian", "talk", "不會出現"),
         ("knight", "talk", "不會出現"),
         ("guard", "talk", "不會出現"),
+        ("old_king", "talk", "不會出現"),
     ),
     "basement": (
         ("miner", "talk", "不會出現"),
@@ -646,11 +647,12 @@ class GameMap:
             return str(props.get(key) or "").strip()
 
         kind = text_prop("zone").lower()
-        if kind not in ("flag", "dark_wall", "door", "switch", "elevator", "spike", "breakable", "crumble", "pendulum", "rockfall", "pogo_orb"):
+        if kind not in ("flag", "dark_wall", "door", "switch", "elevator", "spike", "breakable", "crumble", "pendulum", "rockfall", "pogo_orb", "ambush",
+                        "torch", "crystal", "bounce", "water", "poison", "light_bridge", "sign"):
             map_warn(
                 self.map_path,
                 f"圖層 zones 的物件 id={obj_id} 的 zone='{kind}' 不認得。"
-                f"請改成 zone=flag、dark_wall、door、switch、elevator、spike、breakable、crumble、pendulum、rockfall 或 pogo_orb（string）。目前略過這個物件。",
+                f"請改成 zone=flag、dark_wall、door、switch、elevator、spike、breakable、crumble、pendulum、rockfall、pogo_orb、ambush、torch、crystal、bounce、water、poison、light_bridge 或 sign（string）。目前略過這個物件。",
             )
             return None
         label = f"圖層 zones 的 {kind}（物件 id={obj_id}）"
@@ -701,10 +703,20 @@ class GameMap:
                 f"{label}缺少 text。請補屬性 text={text}（string）。目前用這句預設文字。",
             )
 
+        if kind == "sign" and not text:
+            map_warn(
+                self.map_path,
+                f"{label}缺少 text。請補屬性 text=Drop down here.（string）。目前略過這個物件。",
+            )
+            return None
+
         w = round(getattr(obj, "width", 0) or 0)
         h = round(getattr(obj, "height", 0) or 0)
-        if (w <= 0 or h <= 0) and kind == "pogo_orb":     # 水晶球用點就好：點＝球的中心
-            rect = pygame.Rect(0, 0, 48, 48)
+        if (w <= 0 or h <= 0) and kind == "sign":                 # 告示牌用點就好：點＝底邊中央
+            rect = pygame.Rect(0, 0, 32, 40)
+            rect.midbottom = (round(obj.x), round(obj.y))
+        elif (w <= 0 or h <= 0) and kind in ("pogo_orb", "torch"):   # 水晶球、火把用點就好：點＝中心
+            rect = pygame.Rect(0, 0, 48, 48) if kind == "pogo_orb" else pygame.Rect(0, 0, 20, 36)
             rect.center = (round(obj.x), round(obj.y))
         elif w <= 0 or h <= 0:
             rect = pygame.Rect(0, 0, 64, 64)
@@ -736,10 +748,11 @@ class GameMap:
                 )
                 return None
 
+        default_damage = 5 if kind == "poison" else 10    # 毒沼每跳扣 5；其他（尖刺等）扣 10
         try:
-            damage = int(props.get("damage", 10))   # 尖刺扣幾滴血；沒填用 10
+            damage = int(props.get("damage", default_damage))
         except (TypeError, ValueError):
-            damage = 10
+            damage = default_damage
         try:
             hits = max(1, int(props.get("hits", 3)))   # 可破壞牆要打幾下；沒填用 3
         except (TypeError, ValueError):
@@ -756,6 +769,17 @@ class GameMap:
         except (TypeError, ValueError):
             offset = 0.0
 
+        def number(key, default, low):              # 火把半徑、蘑菇力道；沒填或填錯用預設
+            try:
+                return max(low, float(props.get(key, default)))
+            except (TypeError, ValueError):
+                return default
+
+        try:
+            coins = max(0, int(props.get("coins", 6)))   # 水晶礦打碎掉幾枚金幣
+        except (TypeError, ValueError):
+            coins = 6
+
         return {
             "id": obj_id,
             "zone": kind,
@@ -768,6 +792,10 @@ class GameMap:
             "swing_time": seconds("swing_time", 2.0),
             "interval": seconds("interval", 2.0),
             "offset": offset,
+            "radius": number("radius", 160.0, 16.0),
+            "power": number("power", 950.0, 100.0),
+            "coins": coins,
+            "lit": str(props.get("lit", "")).strip().lower() in ("true", "1", "yes"),
             "flag": flag,
             "requires": requires,
             "locked_text": locked_text,
@@ -830,6 +858,7 @@ class GameMap:
             "y": float(obj.y + h),
             "patrol_range": patrol_range,
             "is_outpost": str(raw_outpost).strip().lower() in ("true", "1", "yes"),
+            "ambush": str(props.get("ambush", "")).strip().lower() in ("true", "1", "yes"),
         }
 
     def _extract_portal_data(self, obj):

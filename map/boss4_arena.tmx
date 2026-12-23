@@ -26,8 +26,8 @@
   <!-- Victory Exit Portal (Unlocked & Visible ONLY after defeating Vergil) -->
   <object id="6" x="1060" y="528" width="96" height="128">
    <properties>
-    <property name="spawn_x" type="int" value="216"/>
-    <property name="spawn_y" type="int" value="2704"/>
+    <property name="spawn_x" type="int" value="376"/>
+    <property name="spawn_y" type="int" value="2000"/>
     <property name="target" value="main_world.tmx"/>
    </properties>
   </object>
