@@ -209,7 +209,7 @@
 | 欄位 | 填什麼 |
 | --- | --- |
 | 形狀 | 點放在地板表面，或 80×80 矩形底邊貼地板 |
-| `enemy` (string) | 種類，目前只有 `slimer` |
+| `enemy` (string) | 種類：`slimer`（史萊姆，點＝腳底）、`bat`（蝙蝠，點＝盤旋時的身體中心，放在空中）、`mushroom`（蘑菇怪，點＝腳底；巡邏、靠近後舉爪預警再揮爪） |
 | `patrol_range` (float) | 左右巡邏距離，例如 `90` |
 | `is_outpost` (bool) | 是不是 F1 前哨站的怪（決定 `outpost_cleared`，見小任務 08） |
 | `ambush` (bool) | 伏擊怪：放在 zones 的 `zone=ambush` 矩形裡，玩家走進伏擊房才出現（沒填＝false） |
@@ -234,7 +234,7 @@
 | `breakable` | 矩形（例如 48×144） | `hits` (int)=3 | 可破壞牆：攻擊 hits 下碎掉，打碎後永久打開（開新遊戲才恢復） |
 | `crumble` | 矩形（例如 96×16） | `crumble_time` (float)=0.5、`respawn_time` (float)=3.0 | 崩塌平台：單向平台，站上去 crumble_time 秒後碎掉，respawn_time 秒後長回來 |
 | `pendulum` | 矩形＝擺錘掃過的範圍（吊點在上緣中央，擺長＝高，擺幅＝寬，最多 80 度） | `swing_time` (float)=2.0、`offset` (float)=0、`damage` (int)=10 | 擺錘：打到扣血、往擺動方向飛；格擋擋不住 |
-| `rockfall` | 直的矩形（上緣＝天花板、下緣＝地板；寬＝石頭大小 16～40） | `interval` (float)=2.0、`offset` (float)=0、`damage` (int)=10 | 落石：警告 0.6 秒（搖晃＋地上影子）後掉下，砸到扣血；落地後隔 interval 秒再一顆 |
+| `rockfall` | 直的矩形（上緣＝天花板、下緣＝地板；寬＝石頭大小 16～40） | `interval` (float)=2.0、`offset` (float)=0、`damage` (int)=10、`style` (string，選填) | 落石：警告 0.6 秒（搖晃＋地上影子）後掉下，砸到扣血；落地後隔 interval 秒再一顆。`style=chandelier` 畫成吊燈（掛著燭火、預警時燭火晃動滴蠟、砸碎成玻璃和火星），判定和時間都跟石頭一樣；吊燈要被看到，矩形上緣別太靠近畫面頂端（例如 y≥250） |
 | `pogo_orb` | **點**（＝球的中心；用矩形也可以，取中心） | 不用 | 下劈水晶球（跟教學關一樣）：打不壞，空中 ↓+攻擊打到會往上彈，每次離地最多連彈 2 次 |
 | `ambush` | 矩形＝整間伏擊房（地板到天花板） | 不用（怪放在 enemies 層、加 `ambush=true`） | 伏擊房：走進去左右落下柵欄、伏擊怪出現；全部打倒才打開，之後不再觸發（開新遊戲才恢復） |
 | `torch` | 點（＝火把中心）或矩形 20×36，掛在牆上、離地約 40 | `flag` (string，同一組填一樣，例如 `b1_torches`)、`radius` (float)=160、`lit` (bool)=false | 牆上火把：按 [E] 點亮，點過永久亮（開新遊戲才恢復）；同一個 flag 的火把全亮就把旗標設成 true（可拿去開 `door` 的 `requires`） |
@@ -244,6 +244,11 @@
 | `poison` | 矩形＝毒沼範圍 | `damage` (int)=5 | 毒沼：跟水一樣變慢，另外每 0.8 秒扣 damage 血 |
 | `sign` | 點（＝告示牌底邊中央，變成 32×40）或矩形 | `text` (string)，例如 `Drop down here.` | 告示牌：玩家走近時在上面顯示 text；沒填 text 就略過 |
 | `light_bridge` | 矩形（例如 96×16） | 不用 | 光之橋：只有被照到（玩家身邊 120px、手電筒光束、點亮的火把範圍）才出現並能站；沒光就淡掉。不是地下室時一直都在 |
+| `cold` | 矩形＝整層樓（上緣＝天花板、**下緣＝地板**，例如 3F：x=0 y=784 w=6400 h=528） | 不用 | 破舊冷色區（純裝飾）：範圍內整個畫面偏冷藍、灰塵飄落、天花板偶爾掉碎屑（不會受傷，畫面震動時掉更多）、地板上有冷霧。main_world 沒畫就用預設的 3F 範圍 |
+| `corrupt` | 矩形＝整層樓（例如 4F：x=0 y=0 w=6400 h=624） | 不用 | 王座廳色調（純裝飾）：越靠近通往 `boss5_arena.tmx` 的傳送門畫面越紅紫、四周越暗、往上飄的火星越多；離傳送門最近的 `breakable` 會像心跳一樣透紅光（打破時閃紅光、噴火星）；傳送門周圍有紫色氣場。main_world 沒畫就用預設的 4F 範圍 |
+| `storm` | 矩形＝下雨的範圍（例如屋頂破洞底下；上緣＝雨開始的高度、下緣＝地板） | 不用 | 暴風雨（純裝飾，選用）：範圍內斜斜下雨、落地濺水，每 5～11 秒打一次閃電（整區閃兩下、畫面輕晃）。沒放就沒有，不印警告 |
+| `light_shaft` | 矩形：左上角＝窗戶（光從這裡出來，上緣寬＝矩形寬的 55%）、往右下斜照，下緣＝地板上的光斑（目前只有 boss2_arena 會讀） | 不用 | 彩繪玻璃光束（純裝飾）：光的顏色取自背景圖窗戶的顏色、光裡有灰塵；Boss 第 2 階段變冷色，蓄力時光一道道熄滅，大招爆開時窗戶碎掉→之後變月光；打倒後最近的那道光變金色照在寶箱上。boss2_arena 沒放會印警告並用程式預設的三道光 |
+| `leak` | 直的矩形（上緣＝天花板漏水點、下緣＝水滴落到的地板或平台；寬 16 → 積水寬 140，畫成寬 64 以上就用矩形寬當積水寬） | `interval` (float)=1.5、`offset` (float)=0 | 天花板漏水：水滴在天花板長大→掉下→落地濺水花，下緣地上有一攤積水。玩家站在積水上會濕滑（起步慢、放開會滑、轉向要先煞車並往後仰），跑過會濺水；不扣血 |
 
 ```
 圖層 zones（在 main_world.tmx）
@@ -305,8 +310,9 @@
 | `lit` | bool | zones（torch，一開始就亮） | ✅ |
 | `crumble_time`、`respawn_time` | float | zones（crumble） | ✅ |
 | `swing_time` | float | zones（pendulum） | ✅ |
-| `offset` | float | zones（pendulum、rockfall） | ✅ |
-| `interval` | float | zones（rockfall） | ✅ |
+| `offset` | float | zones（pendulum、rockfall、leak） | ✅ |
+| `interval` | float | zones（rockfall、leak） | ✅ |
+| `style` | string | zones（rockfall：`chandelier`＝吊燈；沒填＝石頭） | ✅ |
 | `ambush` | bool | enemies（伏擊怪） | ✅ |
 | `radius` | float | zones（torch）；lights 🛠 | ✅ |
 | `flag` | string | zones（flag、switch、torch） | ✅ |

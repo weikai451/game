@@ -153,3 +153,114 @@ class FlashlightOverlay:
             target.blit(glow, (gx - glow.get_width() // 2, gy - glow.get_height() // 2),
                         special_flags=pygame.BLEND_RGB_ADD)
         self.glows.clear()
+
+
+# ---- 局部變暗（zones 的 zone=dark，例如 main_world 二樓）----
+DARK_PLAYER_RADIUS = 120           # 玩家身邊的光（不用手電筒也有）
+DARK_PLAYER_CORE = 0.45
+
+
+class DarkAreaOverlay:
+    """
+    只把指定的區域變暗（不像地下室整個畫面都黑）。區域裡用光圈照開：
+    點亮的火把（另外疊一層暖色光暈）；拿到手電筒之後，玩家身邊的光圈和手電筒光束。
+    還沒拿到手電筒時，玩家身邊沒有光。
+    """
+
+    def __init__(self):
+        self.dark = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
+        self._bases = {}        # (kind, darkness) -> 底圖
+        self._cache = {}        # (kind, darkness, w, h, flip) -> 縮放後
+        self._glow_bases = {}
+        self.lights = []        # (x, y, radius) 螢幕座標
+        self.glows = []         # (x, y, radius, color)
+        self.t = 0.0
+
+    def add_light(self, screen_x, screen_y, radius):
+        self.lights.append((int(screen_x), int(screen_y), int(radius)))
+
+    def add_glow(self, screen_x, screen_y, radius, color=TORCH_GLOW_COLOR):
+        self.lights.append((int(screen_x), int(screen_y), int(radius)))
+        self.glows.append((int(screen_x), int(screen_y), int(radius), tuple(color)))
+
+    def _base(self, kind, darkness):
+        key = (kind, darkness)
+        b = self._bases.get(key)
+        if b is None:
+            if kind == "player":
+                b = _build_circle(DARK_PLAYER_RADIUS, darkness, DARK_PLAYER_CORE)
+            elif kind == "beam":
+                b = _build_beam(FLASHLIGHT_BEAM_LENGTH, FLASHLIGHT_BEAM_HALF_WIDTH, darkness,
+                                FLASHLIGHT_BEAM_BRIGHTNESS)
+            else:
+                b = _build_circle(SMALL_LIGHT_RADIUS, darkness, SMALL_LIGHT_CORE)
+            self._bases[key] = b
+        return b
+
+    def _scaled(self, kind, darkness, w, h, flip=False):
+        w, h = max(2, int(w)), max(2, int(h))
+        key = (kind, darkness, w, h, flip)
+        s = self._cache.get(key)
+        if s is None:
+            s = pygame.transform.scale(self._base(kind, darkness), (w, h))
+            if flip:
+                s = pygame.transform.flip(s, True, False)
+            if len(self._cache) > 400:
+                self._cache.clear()
+            self._cache[key] = s
+        return s
+
+    def _cut(self, surf, cx, cy):
+        self.dark.blit(surf, (cx - surf.get_width() // 2, cy - surf.get_height() // 2),
+                       special_flags=pygame.BLEND_RGBA_MIN)
+
+    def draw(self, target, areas, player, camera_x, camera_y, has_flashlight=False, dt=1 / 60):
+        """areas: [(世界座標 Rect, darkness)]。畫面上看不到任何區域時什麼都不做。"""
+        self.t += dt
+        screen = pygame.Rect(0, 0, WIDTH, HEIGHT)
+        visible = []
+        for rect, darkness in areas:
+            r = rect.move(-camera_x, -camera_y).clip(screen)
+            if r.width > 0 and r.height > 0 and darkness > 0:
+                visible.append((r, int(darkness)))
+        if not visible:
+            self.lights.clear()
+            self.glows.clear()
+            return
+        # 光圈的外圈要跟最暗的區域一樣暗，才不會在暗區裡畫出一圈比較亮的框
+        darkness = max(d for _, d in visible)
+
+        self.dark.fill((0, 0, 0, 0))
+        for r, d in visible:
+            self.dark.fill((0, 0, 0, d), r)
+
+        if has_flashlight:
+            # 拿到手電筒之後才有：玩家身邊光圈 + 前方光束（跟地下室一樣）
+            cx = int(player.hurtbox.centerx - camera_x)
+            cy = int(player.hurtbox.centery - camera_y)
+            flicker = 1.0 + 0.03 * math.sin(self.t * 9.0)
+            d = DARK_PLAYER_RADIUS * 2 * flicker
+            self._cut(self._scaled("player", darkness, d, d), cx, cy)
+            facing_left = bool(getattr(player, "flip", False))
+            beam = self._scaled("beam", darkness, FLASHLIGHT_BEAM_LENGTH,
+                                FLASHLIGHT_BEAM_HALF_WIDTH * 2, flip=facing_left)
+            bx = cx - FLASHLIGHT_BEAM_GAP - beam.get_width() if facing_left else cx + FLASHLIGHT_BEAM_GAP
+            self.dark.blit(beam, (bx, cy - beam.get_height() // 2), special_flags=pygame.BLEND_RGBA_MIN)
+
+        for lx, ly, r in self.lights:
+            dd = r * 2 * (0.95 + 0.05 * math.sin(self.t * 7.0 + lx * 0.01))
+            self._cut(self._scaled("small", darkness, dd, dd), lx, ly)
+        self.lights.clear()
+
+        target.blit(self.dark, (0, 0))
+        for gx, gy, r, color in self.glows:
+            base = self._glow_bases.get(color)
+            if base is None:
+                base = self._glow_bases[color] = _build_glow(GLOW_BASE_RADIUS, color)
+            dd = max(4, int(r * 2 * (0.94 + 0.06 * math.sin(self.t * 7.0 + gx * 0.01))) // 4 * 4)
+            key = ("glow", color, dd)
+            glow = self._cache.get(key)
+            if glow is None:
+                glow = self._cache[key] = pygame.transform.scale(base, (dd, dd))
+            target.blit(glow, (gx - dd // 2, gy - dd // 2), special_flags=pygame.BLEND_RGB_ADD)
+        self.glows.clear()

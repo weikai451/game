@@ -509,6 +509,13 @@ class Pendulum:
 
 ROCK = (112, 104, 118)
 ROCK_DARK = (70, 64, 78)
+# 落石 style=chandelier（吊燈）的顏色
+CHANDELIER_GOLD = (214, 170, 70)
+CHANDELIER_GOLD_DARK = (140, 100, 40)
+CHANDELIER_CHAIN = (90, 80, 70)
+CHANDELIER_GLASS = (200, 225, 240)
+CHANDELIER_CANDLE = (235, 225, 200)
+CHANDELIER_FLAME = (255, 170, 60)
 
 
 class Rockfall:
@@ -530,15 +537,64 @@ class Rockfall:
         self.state = "wait"            # wait / warn / fall
         self.y = 0.0
         self.vy = 0.0
-        self.debris = []               # [x, y, vx, vy, size]
+        self.debris = []               # [x, y, vx, vy, size, color]
         self.pebbles = []              # 警告時從天花板掉的小碎石 [x, y, vy]
+        self.style = data.get("style", "")   # "chandelier"＝畫成吊燈（判定、時間都一樣）
+        self.t = random.uniform(0, 6.3)
 
     @property
     def dangerous(self):
         return self.state == "fall"
 
+    def _chandelier_hanging(self):
+        """吊燈掛在天花板上嗎：預警中、或等下一盞時（上一盞的碎片清掉之後才掛回去）。"""
+        return self.state == "warn" or (self.state == "wait" and not self.debris)
+
+    def _crash_debris(self):
+        if self.style == "chandelier":       # 吊燈：玻璃碎片、金屬、火星
+            colors = (CHANDELIER_GLASS, CHANDELIER_GLASS, CHANDELIER_GOLD, CHANDELIER_FLAME)
+            n = 16
+        else:
+            colors = (ROCK_DARK,)
+            n = 10
+        return [[random.uniform(self.rock.left, self.rock.right), float(self.rock.centery),
+                 random.uniform(-160, 160), random.uniform(-380, -120),
+                 random.choice((3, 4, 6)) if self.style else random.choice((4, 6, 8)),
+                 random.choice(colors)] for _ in range(n)]
+
+    def _draw_chandelier(self, screen, cx, top, shaking):
+        """吊燈：金色骨架、三根蠟燭（火焰會閃）、垂下的水晶。cx, top＝螢幕座標的中央、上緣。"""
+        w = max(40, int(self.rock.width * 1.6))
+        h = int(self.rock.height * 1.0)
+        if shaking:
+            cx += random.choice((-2, 0, 2))
+        sway = int(round(math.sin(self.t * 1.6) * 2))
+        cx += sway
+        # 主體：上面一個圓環、下面一個托盤
+        pygame.draw.line(screen, CHANDELIER_GOLD_DARK, (cx, top), (cx, top + h // 2), 3)
+        bar = pygame.Rect(0, 0, w, 6)
+        bar.midtop = (cx, top + h // 2)
+        pygame.draw.ellipse(screen, CHANDELIER_GOLD, bar)
+        pygame.draw.ellipse(screen, OUTLINE, bar, 1)
+        bowl = pygame.Rect(0, 0, w // 2, 8)
+        bowl.midtop = (cx, bar.bottom - 2)
+        pygame.draw.ellipse(screen, CHANDELIER_GOLD_DARK, bowl)
+        # 水晶垂飾
+        for i in range(5):
+            x = bar.left + 4 + i * (w - 8) // 4
+            pygame.draw.line(screen, CHANDELIER_GLASS, (x, bar.bottom), (x, bar.bottom + 4 + (i % 2) * 3), 1)
+        # 蠟燭和火焰
+        for x in (bar.left + 4, cx, bar.right - 4):
+            pygame.draw.rect(screen, CHANDELIER_CANDLE, (x - 2, bar.top - 7, 4, 7))
+            flick = random.randint(0, 2) if shaking else int(1 + math.sin(self.t * 9 + x) * 1)
+            flame = pygame.Rect(0, 0, 4, 5 + flick)
+            flame.midbottom = (x, bar.top - 7)
+            pygame.draw.ellipse(screen, CHANDELIER_FLAME, flame)
+            screen.fill((255, 245, 200), (x - 1, flame.bottom - 3, 2, 2))
+
     def update(self, dt):
         """回傳 'crash'（這幀砸到地板）或 None。"""
+        self.t += dt
         for d in self.debris:
             d[3] += self.GRAVITY * dt
             d[0] += d[2] * dt
@@ -571,11 +627,7 @@ class Rockfall:
                 self.rock.bottom = self.rect.bottom
                 self.state = "wait"
                 self.timer = self.interval
-                self.debris = [
-                    [random.uniform(self.rock.left, self.rock.right), float(self.rock.centery),
-                     random.uniform(-140, 140), random.uniform(-360, -120), random.choice((4, 6, 8))]
-                    for _ in range(10)
-                ]
+                self.debris = self._crash_debris()
                 return "crash"
         return None
 
@@ -587,6 +639,21 @@ class Rockfall:
             shadow = pygame.Rect(0, 0, w, 6)
             shadow.midbottom = (self.rect.centerx - camera_x, self.rect.bottom - camera_y)
             pygame.draw.ellipse(screen, OUTLINE, shadow)
+        if self.style == "chandelier":
+            # 吊燈：等待時也掛在天花板上（下一盞），掉下來時鍊子斷在上面
+            cx = self.rect.centerx - camera_x
+            chain_top = max(0, self.rect.top - 120) - camera_y
+            if self._chandelier_hanging():
+                top = self.rect.top - camera_y
+                pygame.draw.line(screen, CHANDELIER_CHAIN, (cx, chain_top), (cx, top), 2)
+                self._draw_chandelier(screen, cx, top, self.state == "warn")
+            elif self.state == "wait":           # 剛砸碎：碎片還在地上，上面只剩斷掉的鍊子
+                pygame.draw.line(screen, CHANDELIER_CHAIN, (cx, chain_top), (cx, self.rect.top - camera_y - 30), 2)
+            else:
+                pygame.draw.line(screen, CHANDELIER_CHAIN, (cx, chain_top),
+                                 (cx + int(math.sin(self.t * 8) * 3), self.rect.top - camera_y - 6), 2)
+                self._draw_chandelier(screen, cx, self.rock.top - camera_y, False)
+        elif self.state in ("warn", "fall"):
             r = self.rock.move(-camera_x, -camera_y)
             if self.state == "warn":
                 r = r.move(random.choice((-2, 0, 2)), 0)
@@ -595,10 +662,26 @@ class Rockfall:
             pygame.draw.polygon(screen, ROCK, pts)
             pygame.draw.line(screen, ROCK_DARK, (r.left + 8, r.centery), (r.centerx + 4, r.bottom - 6), 2)
             pygame.draw.polygon(screen, OUTLINE, pts, 2)
+        pebble = CHANDELIER_FLAME if self.style == "chandelier" else ROCK    # 吊燈預警：滴下燭蠟火星
         for x, y, _vy in self.pebbles:
-            pygame.draw.rect(screen, ROCK, (int(x - camera_x), int(y - camera_y), 3, 3))
-        for x, y, _vx, _vy, size in self.debris:
-            pygame.draw.rect(screen, ROCK_DARK, (int(x - camera_x), int(y - camera_y), size, size))
+            pygame.draw.rect(screen, pebble, (int(x - camera_x), int(y - camera_y), 2 if self.style else 3, 3))
+        for x, y, _vx, _vy, size, color in self.debris:
+            pygame.draw.rect(screen, color, (int(x - camera_x), int(y - camera_y), size, size))
+
+    def flame_points(self):
+        """吊燈火焰的世界座標（給 throne.py 畫光暈）；不是吊燈回傳空 list。"""
+        if self.style != "chandelier":
+            return []
+        if self.state == "fall":
+            top = self.rock.top
+        elif self._chandelier_hanging():
+            top = self.rect.top
+        else:
+            return []
+        w = max(40, int(self.rock.width * 1.6))
+        y = top + int(self.rock.height) // 2 - 10
+        cx = self.rect.centerx
+        return [(cx - w // 2 + 4, y), (cx, y), (cx + w // 2 - 4, y)]
 
 
 GATE_IRON = (74, 76, 92)
@@ -709,17 +792,38 @@ MUSHROOM_SPOT = (200, 255, 245)
 
 
 class BouncePad:
-    """zones 的 zone=bounce：發光蘑菇。單向平台，站上去就往上彈（power＝彈起速度 px/s）。"""
+    """zones 的 zone=bounce：發光蘑菇。單向平台，站上去就往上彈（power＝彈起速度 px/s）。
+    有填 text 的蘑菇，玩家在附近的地上時，上方會浮出提示框（例如教玩家按空白跳上去）。"""
+
+    HINT_RANGE_X = 220      # 玩家離蘑菇左右多近時顯示提示
+    HINT_RANGE_Y = 120      # 上下多近
 
     def __init__(self, data):
         self.rect = pygame.Rect(data["rect"])
         self.power = data.get("power", 950.0)
+        self.text = str(data.get("text") or "").strip()
         self.squash = 0.0
         self.t = random.uniform(0.0, 6.0)
+        self.show_hint = False
 
-    def update(self, dt):
+    def update(self, dt, player_rect=None, player_on_ground=True):
         self.t += dt
         self.squash = max(0.0, self.squash - dt)
+        self.show_hint = bool(
+            self.text
+            and player_rect is not None
+            and player_on_ground
+            and abs(player_rect.centerx - self.rect.centerx) <= self.HINT_RANGE_X
+            and abs(player_rect.bottom - self.rect.bottom) <= self.HINT_RANGE_Y
+        )
+
+    def draw_hint(self, screen, camera_x, camera_y, font):
+        """提示框：在黑暗之後畫，地下室也看得清楚。"""
+        if self.show_hint:
+            draw_floating_prompt_box(
+                screen, self.rect.centerx, self.rect.top - 10, camera_x, camera_y,
+                self.text, font, border_color=MUSHROOM_CAP,
+            )
 
     def draw(self, screen, camera_x, camera_y):
         r = self.rect.move(-camera_x, -camera_y)

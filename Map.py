@@ -11,6 +11,7 @@ CHEST_ITEMS = ("flashlight", "throne_key")   # 寶箱 item 可以填的值   # �
 CAMERA_PLAYER_LINE = 3 / 4           # 鏡頭跟隨：玩家腳底在畫面高度的幾分之幾
 PLACEHOLDER_SIZE = (2560, 1280)      # 暫代地圖的寬、高
 PLACEHOLDER_FLOOR_Y = 1152           # 暫代地圖的地板 y
+DARK_AREA_DEFAULT_DARKNESS = 80      # zones 的 zone=dark 沒填 darkness 時的暗度（0～255；地下室是 190）
 _MAP_WARNED = set()   # 記住印過的 (地圖檔名, 訊息)
 MAP_WARNINGS = []     # 照順序存 (地圖檔名, 訊息)，給 tools/check_maps.py 產生清單
 
@@ -76,6 +77,7 @@ EXPECTED_NPC_IDS = {
         ("merchant", "shop", "不會出現"),
         ("librarian", "talk", "不會出現"),
         ("knight", "talk", "不會出現"),
+        ("lift_keeper", "talk", "不會出現（1F 右邊升降梯前沒人提醒玩家等升降梯）"),
         ("guard", "talk", "不會出現"),
         ("old_king", "talk", "不會出現"),
     ),
@@ -648,11 +650,12 @@ class GameMap:
 
         kind = text_prop("zone").lower()
         if kind not in ("flag", "dark_wall", "door", "switch", "elevator", "spike", "breakable", "crumble", "pendulum", "rockfall", "pogo_orb", "ambush",
-                        "torch", "crystal", "bounce", "water", "poison", "light_bridge", "sign"):
+                        "torch", "crystal", "bounce", "water", "poison", "light_bridge", "sign", "dark",
+                        "cold", "leak", "corrupt", "storm", "light_shaft"):
             map_warn(
                 self.map_path,
                 f"圖層 zones 的物件 id={obj_id} 的 zone='{kind}' 不認得。"
-                f"請改成 zone=flag、dark_wall、door、switch、elevator、spike、breakable、crumble、pendulum、rockfall、pogo_orb、ambush、torch、crystal、bounce、water、poison、light_bridge 或 sign（string）。目前略過這個物件。",
+                f"請改成 zone=flag、dark_wall、door、switch、elevator、spike、breakable、crumble、pendulum、rockfall、pogo_orb、ambush、torch、crystal、bounce、water、poison、light_bridge、sign、dark、cold、leak、corrupt、storm 或 light_shaft（string）。目前略過這個物件。",
             )
             return None
         label = f"圖層 zones 的 {kind}（物件 id={obj_id}）"
@@ -775,6 +778,14 @@ class GameMap:
             except (TypeError, ValueError):
                 return default
 
+        style = text_prop("style").lower()             # 落石外觀：chandelier＝吊燈，沒填＝石頭
+        if kind == "rockfall" and style and style != "chandelier":
+            map_warn(
+                self.map_path,
+                f"{label}的 style='{style}' 不認得。請改成 style=chandelier（string）或不填。目前畫成石頭。",
+            )
+            style = ""
+
         try:
             coins = max(0, int(props.get("coins", 6)))   # 水晶礦打碎掉幾枚金幣
         except (TypeError, ValueError):
@@ -790,23 +801,25 @@ class GameMap:
             "crumble_time": seconds("crumble_time", 0.5),
             "respawn_time": seconds("respawn_time", 3.0),
             "swing_time": seconds("swing_time", 2.0),
-            "interval": seconds("interval", 2.0),
+            "interval": seconds("interval", 1.5 if kind == "leak" else 2.0),   # 漏水預設 1.5 秒一滴
             "offset": offset,
             "radius": number("radius", 160.0, 16.0),
             "power": number("power", 950.0, 100.0),
+            "darkness": min(255, int(number("darkness", DARK_AREA_DEFAULT_DARKNESS, 0.0))),
             "coins": coins,
             "lit": str(props.get("lit", "")).strip().lower() in ("true", "1", "yes"),
             "flag": flag,
             "requires": requires,
             "locked_text": locked_text,
             "text": text,
+            "style": style,
             "name": str(getattr(obj, "name", None) or "").strip(),
         }
 
     def _extract_enemy_data(self, obj):
         """
         Parse a Tiled object on the 'enemies' layer (x, y = feet position):
-        - enemy: enemy kind (only 'slimer' for now)
+        - enemy: enemy kind ('slimer' or 'bat'; bat's point is its hover center, not feet)
         - patrol_range: patrol distance in pixels
         - is_outpost: counts toward outpost_cleared in main_world
         Rectangles use their bottom center as the feet position.
@@ -851,11 +864,13 @@ class GameMap:
                 f"請刪掉 target，或把物件移到圖層 portals。目前忽略 target。",
             )
 
+        # 蝙蝠飛在空中：點＝盤旋時的身體中心；矩形取正中央（其他小怪取底邊＝腳底）
+        y = float(obj.y + h / 2) if enemy == "bat" else float(obj.y + h)
         return {
             "id": obj_id,
             "enemy": enemy,
             "x": float(obj.x + w / 2),
-            "y": float(obj.y + h),
+            "y": y,
             "patrol_range": patrol_range,
             "is_outpost": str(raw_outpost).strip().lower() in ("true", "1", "yes"),
             "ambush": str(props.get("ambush", "")).strip().lower() in ("true", "1", "yes"),

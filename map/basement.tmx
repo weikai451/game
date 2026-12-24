@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<map version="1.10" tiledversion="1.12.2" orientation="orthogonal" renderorder="right-down" width="230" height="100" tilewidth="16" tileheight="16" infinite="0" nextlayerid="16" nextobjectid="53">
+<map version="1.10" tiledversion="1.12.2" orientation="orthogonal" renderorder="right-down" width="230" height="100" tilewidth="16" tileheight="16" infinite="0" nextlayerid="16" nextobjectid="55">
  <imagelayer id="3" name="圖像圖層 1">
   <image source="../Background/Gemini_Generated_Image_l6l1hsl6l1hsl6l1.jpg" width="1376" height="768"/>
  </imagelayer>
@@ -123,6 +123,7 @@
   <object id="33" name="Mushroom" x="1000" y="552" width="64" height="24">
    <properties>
     <property name="power" type="float" value="950"/>
+    <property name="text" value="[SPACE] Jump onto the mushroom"/>
     <property name="zone" value="bounce"/>
    </properties>
   </object>
@@ -249,6 +250,22 @@
     <property name="is_outpost" value="False"/>
     <property name="patrol_range" type="int" value="90"/>
    </properties>
+  </object>
+  <object id="53" name="Bat B1" x="2050" y="400">
+   <properties>
+    <property name="enemy" value="bat"/>
+    <property name="is_outpost" type="bool" value="false"/>
+    <property name="patrol_range" type="int" value="100"/>
+   </properties>
+   <point/>
+  </object>
+  <object id="54" name="Bat B2" x="1300" y="1180">
+   <properties>
+    <property name="enemy" value="bat"/>
+    <property name="is_outpost" type="bool" value="false"/>
+    <property name="patrol_range" type="int" value="100"/>
+   </properties>
+   <point/>
   </object>
  </objectgroup>
  <objectgroup id="11" name="npcs">

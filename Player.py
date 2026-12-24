@@ -21,6 +21,16 @@ from Settings import (
 )
 from VFX import Hitbox, SlashVFX, DownSlashVFX, PogoBounceVFX, ParrySparkVFX
 
+# ---- 濕滑地面（三樓積水）：Main.py 每幀設定 player.slippery ----
+SLIP_ACCEL = 620.0        # 在積水上起跑的加速度 (px/s²)：比平常慢起步
+SLIP_TURN = 520.0         # 反方向按：要先煞住才轉得過去
+SLIP_FRICTION = 300.0     # 放開方向鍵：繼續滑一段（280 速度約滑 130px）
+SLIP_CARRY_TIME = 0.25    # 滑出積水後，沒按方向鍵還會再滑一下的時間
+SLIP_CARRY_FRICTION = 2200.0
+SLIP_DASH_CARRY = 1.25    # 在積水上衝刺完，滑行速度＝走路速度 × 這個
+SLIP_SKID_SPEED = 110.0   # 滑行速度超過這個又在煞車 / 轉向，身體就往後仰
+SLIP_TILT_MAX = 11.0      # 往後仰的最大角度（度）
+
 
 class Player(pygame.sprite.Sprite):
     def __init__(self, start_x=260, ground_y=GROUND_Y):
@@ -41,6 +51,11 @@ class Player(pygame.sprite.Sprite):
         self.velocity_y = 0.0
         self.knockback_vel_x = 0.0
         self.holding_move_key = False
+        self.slippery = False         # 站在積水上（Main.py 每幀設定）
+        self.slide_vx = 0.0           # 濕滑地面上的水平速度（有慣性）
+        self.slip_carry = 0.0         # 剛滑出積水還能再滑多久
+        self.skidding = False         # 正在打滑煞車（往後仰、濺水）
+        self.slip_tilt = 0.0          # 目前往後仰的角度
         self.ground_y = ground_y
         self.game_map = None
         self.air_stay_timer = 0.0          # Low-gravity hover timer after Pogo hit
@@ -288,6 +303,36 @@ class Player(pygame.sprite.Sprite):
     def is_grounded(self, val):
         self.on_ground = bool(val)
 
+    def _slip_dx(self, move_dir_x, move_speed, dt):
+        """這一幀的水平位移。站在積水上（self.slippery）有慣性：起步慢、放開會滑、轉向要先煞車。
+        不在積水上就跟原本一樣（按多少走多少），只有剛滑出積水時會再滑一小段。"""
+        target = move_dir_x * move_speed
+
+        def approach(v, goal, step):
+            return min(goal, v + step) if v < goal else max(goal, v - step)
+
+        if self.slippery and self.on_ground:
+            self.slip_carry = SLIP_CARRY_TIME
+            v = self.slide_vx
+            if move_dir_x == 0:
+                rate = SLIP_FRICTION
+            elif v * target < 0:
+                rate = SLIP_TURN
+            else:
+                rate = SLIP_ACCEL
+            self.slide_vx = approach(v, target, rate * dt)
+            self.skidding = abs(self.slide_vx) > SLIP_SKID_SPEED and (
+                move_dir_x == 0 or self.slide_vx * target < 0)
+            return self.slide_vx * dt
+        self.skidding = False
+        if self.slip_carry > 0.0 and move_dir_x == 0 and abs(self.slide_vx) > 1.0:
+            self.slip_carry -= dt
+            self.slide_vx = approach(self.slide_vx, 0.0, SLIP_CARRY_FRICTION * dt)
+            return self.slide_vx * dt
+        self.slip_carry = 0.0
+        self.slide_vx = target
+        return target * dt
+
     def teleport(self, x, y):
         """Safely teleport player to target world coordinates"""
         self.pos_x = float(x)
@@ -295,6 +340,10 @@ class Player(pygame.sprite.Sprite):
         self.velocity_x = 0.0
         self.velocity_y = 0.0
         self.knockback_vel_x = 0.0
+        self.slide_vx = 0.0
+        self.slip_carry = 0.0
+        self.skidding = False
+        self.slip_tilt = 0.0
         self.on_ground = False
         self.on_one_way_platform = False
         self.drop_through_timer = 0.0
@@ -1054,6 +1103,7 @@ class Player(pygame.sprite.Sprite):
             self.velocity_y = 0.0
             self.holding_move_key = True
             self.velocity_x = self.dash_dir * self.dash_speed
+            self.slide_vx = self.dash_dir * move_speed * SLIP_DASH_CARRY   # 衝刺完落在積水上會滑出去
             grav_scale = 0.0
             if self.dash_timer <= 0.0:
                 self.is_dashing = False
@@ -1072,7 +1122,7 @@ class Player(pygame.sprite.Sprite):
                     self.flip = False
 
             self.holding_move_key = is_moving
-            dx = move_dir_x * move_speed * dt
+            dx = self._slip_dx(move_dir_x, move_speed, dt)
             if abs(self.knockback_vel_x) > 5.0:
                 dx += self.knockback_vel_x * dt
                 self.knockback_vel_x *= max(0.0, 1.0 - 10.0 * dt)
@@ -1205,7 +1255,21 @@ class Player(pygame.sprite.Sprite):
 
         if self.flip:
             self.image = pygame.transform.flip(self.image, True, False)
+        # 積水上打滑：身體往滑行方向的反方向仰，還會晃
+        tilt_target = 0.0
+        if self.skidding and self.on_ground:
+            k = min(1.0, abs(self.slide_vx) / max(1.0, self.player_speed))
+            wobble = 1.0 + 0.25 * math.sin(pygame.time.get_ticks() / 45.0)
+            tilt_target = (1 if self.slide_vx > 0 else -1) * SLIP_TILT_MAX * k * wobble
+        self.slip_tilt += (tilt_target - self.slip_tilt) * min(1.0, 14.0 * raw_dt)
+        grow = 0
+        if abs(self.slip_tilt) > 0.5:
+            h0 = self.image.get_height()
+            self.image = pygame.transform.rotate(self.image, self.slip_tilt)
+            grow = (self.image.get_height() - h0) // 2
         self.sync_boxes()
+        if grow:
+            self.rect.move_ip(0, grow)      # 轉完圖變大，往下補回去，腳才不會浮起來
 
         if active_hitboxes is not None and vfx_group is not None:
             self.update_attack_hitbox(active_hitboxes, vfx_group)

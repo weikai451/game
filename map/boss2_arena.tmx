@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<map version="1.10" tiledversion="1.12.2" orientation="orthogonal" renderorder="right-down" width="86" height="48" tilewidth="16" tileheight="16" infinite="0" nextlayerid="5" nextobjectid="13">
+<map version="1.10" tiledversion="1.12.2" orientation="orthogonal" renderorder="right-down" width="86" height="48" tilewidth="16" tileheight="16" infinite="0" nextlayerid="6" nextobjectid="16">
  <imagelayer id="3" name="arena_bg" offsetx="16" offsety="0">
   <image source="../Background/Gemini_Generated_Image_uejq06uejq06uejq.jpg" width="1343" height="784"/>
  </imagelayer>
@@ -31,6 +31,23 @@
     <property name="chest_id" value="boss2_flashlight"/>
     <property name="item" value="flashlight"/>
     <property name="victory" type="bool" value="true"/>
+   </properties>
+  </object>
+ </objectgroup>
+ <objectgroup id="5" name="zones">
+  <object id="13" name="Light Shaft Left" x="371" y="300" width="180" height="372">
+   <properties>
+    <property name="zone" value="light_shaft"/>
+   </properties>
+  </object>
+  <object id="14" name="Light Shaft Center" x="631" y="300" width="220" height="372">
+   <properties>
+    <property name="zone" value="light_shaft"/>
+   </properties>
+  </object>
+  <object id="15" name="Light Shaft Right" x="936" y="300" width="180" height="372">
+   <properties>
+    <property name="zone" value="light_shaft"/>
    </properties>
   </object>
  </objectgroup>

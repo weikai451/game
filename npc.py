@@ -101,6 +101,13 @@ NPC_DIALOGUE = {
             "* Something big is waiting on the lowest floor.",
         ]),
     ],
+    "lift_keeper": [                 # 1F 右邊升降梯前：教玩家等升降梯上二樓
+        (None, [
+            "* This lift moves up and down on its own.",
+            "* Wait here until it comes down to you.",
+            "* Step on, and it will carry you up to the second floor.",
+        ]),
+    ],
     "basement_merchant": [           # B2
         (None, [
             "* A customer, this far down?",
@@ -119,6 +126,7 @@ NPC_DIALOGUE = {
 NPC_SHORT_LINES = {
     "butler": ["* The throne room is on the top floor. Start with the hall ahead."],
     "old_king": ["* Break the wall behind the throne. Good luck."],
+    "lift_keeper": ["* Wait here. The lift will come back down."],
 }
 
 
@@ -297,6 +305,11 @@ class NPC(pygame.sprite.Sprite):
         img = self.image if self.facing_right else self.image_flipped
         # Gentle 1px idle breathing bob
         bob = 1 if math.sin(self.anim_timer * 2.6) > 0.6 else 0
+        if self.npc_id == "old_king":
+            # 國王鬼魂：離地飄著、慢慢上下浮動，透明度忽明忽暗
+            bob = -6 + int(round(math.sin(self.anim_timer * 1.8) * 3))
+            img = img.copy()
+            img.set_alpha(135 + int(35 * math.sin(self.anim_timer * 2.3)))
         img_rect = img.get_rect(midbottom=(self.rect.centerx, self.rect.bottom + bob))
         screen.blit(img, img_rect.move(-camera_x, -camera_y))
 

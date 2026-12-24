@@ -20,7 +20,7 @@ from Settings import (
     get_pixel_font,
 )
 from Game_state import State
-from Map import GameMap, map_warn
+from Map import GameMap, map_warn, DARK_AREA_DEFAULT_DARKNESS
 from hud import HUD
 from transition_system import (
     MapTrigger,
@@ -42,9 +42,13 @@ from world_objects import (
     Torch, BouncePad, Liquid, LightBridge, Sign,
 )
 from ambient import CaveAmbience
+from ruins import RuinsAmbience
+from throne import ThroneAmbience
+from chapel import ChapelAmbience
 import Player
-from lighting import FlashlightOverlay
+from lighting import FlashlightOverlay, DarkAreaOverlay
 from minimap import Minimap
+from screen_fx import ScreenFX, SHAKE_DEFAULT_INTENSITY
 
 # Basement intro: player spawns this many px above the floor and drops in
 BASEMENT_DROP_HEIGHT = 160.0
@@ -55,7 +59,7 @@ BASEMENT_INTRO_FAILSAFE = 3.0
 MAIN_WORLD_FALLBACK_X = 100.0
 RIFT_ARRIVAL_DROP = 48.0   # 教學關過場進主世界：從 start 上方這麼高落下
 from bosses import Sans, Vergil
-from enemies import Slimer
+from enemies import Slimer, ENEMY_CLASSES
 from audio_manager import get_audio
 from VFX import (
     draw_debug_boxes,
@@ -110,6 +114,12 @@ MUSHROOM_GLOW = (15, 60, 55) # 發光蘑菇光暈顏色
 POISON_GLOW = (25, 55, 10)   # 毒沼光暈顏色
 BRIDGE_GLOW = (30, 50, 70)   # 光之橋光暈顏色
 SIGN_GLOW = (60, 40, 15)     # 告示牌光暈顏色
+# main_world 二樓：地圖沒畫 zones 的 zone=dark 時用這個範圍（2F 天花板 y=1456 到 2F 地板底 y=2144）
+MAIN_WORLD_2F_DARK_Y = (1456, 2144)
+MAIN_WORLD_3F_COLD_Y = (784, 1312)   # 三樓：天花板（4F 地板底下）到地板
+MAIN_WORLD_4F_CORRUPT_Y = (0, 624)   # 四樓：地圖最上面到 4F 地板
+# boss2_arena 沒畫 zones 的 zone=light_shaft 時，照背景圖三扇窗的位置用這三道光（矩形左上＝窗戶）
+BOSS2_DEFAULT_SHAFTS = ((371, 300, 180, 372), (631, 300, 220, 372), (936, 300, 180, 372))
 ZONE_MSG_TIME = 2.0   # 門、開關的提示文字顯示幾秒
 
 
@@ -248,16 +258,16 @@ class Game:
         # Bullet Time, Hitstop, Screen Dimming, Screen Shake & Stage Clear timers
         self.time_scale = 1.0
         self.bullet_time_timer = 0.0
-        self.hitstop_timer = 0.0
         self.screen_dim_timer = 0.0
-        self.screen_shake_timer = 0.0
-        self.screen_shake_intensity = 7.0
+        # 震動 / 閃光 / 壓暗 / 頓幀（screen_fx.py）
+        self.fx = ScreenFX()
         self.intro_letterbox_ratio = 0.0
         self.rift_cutscene_active = False
         self.rift_cutscene_timer = 0.0
         self.rift_cutscene_stage = 0
         self.rift_pos = [0.0, 0.0]
         self.flashlight = FlashlightOverlay()
+        self.dark_overlay = DarkAreaOverlay()   # zones 的 zone=dark（main_world 二樓）
         self._reset_basement_intro()
         self.rift_blackout_alpha = 0
         self.dialogue_box = DialogueBox()
@@ -273,11 +283,15 @@ class Game:
         self.pogo_orbs = []
         self.ambushes = []
         self.torches = []
+        self.dark_areas = []         # [(Rect, darkness)]，_load_dark_areas 填
         self.signs = []
         self.bounce_pads = []
         self.liquids = []
         self.light_bridges = []
         self.ambience = CaveAmbience()
+        self.ruins = RuinsAmbience()  # 三樓破舊大殿：冷色調、灰塵、碎屑、冷霧、漏水（_load_ruins 填）
+        self.throne = ThroneAmbience()  # 四樓王座廳：越走越紅、火星、國王光、王座牆心跳（_load_throne 填）
+        self.chapel = ChapelAmbience()  # boss2_arena 教堂：窗光、灰塵、跟著 Vergil 階段變化（_load_chapel 填）
         self._poison_timer = 0.0
         self._fall_peak_y = None      # 這次在空中的最高點（y 越小越高）
         self._fall_last_y = None
@@ -395,8 +409,7 @@ class Game:
             if landed or self.basement_intro_timer >= BASEMENT_INTRO_FAILSAFE:
                 if landed:
                     self.audio.play_sfx("land")
-                    self.screen_shake_timer = 0.25
-                    self.screen_shake_intensity = 4.0
+                    self.fx.shake(4.0, 0.25)
                 self.basement_intro_stage = "opening"
                 self.basement_intro_timer = 0.0
         elif self.basement_intro_stage == "opening":
@@ -414,8 +427,7 @@ class Game:
         else:
             self._reset_basement_intro()
 
-        if self.screen_shake_timer > 0.0:
-            self.screen_shake_timer = max(0.0, self.screen_shake_timer - raw_dt)
+        self.fx.update(raw_dt)
         for vfx in list(self.vfx_group):
             vfx.update(raw_dt)
         self.update_camera(raw_dt)
@@ -667,16 +679,10 @@ class Game:
             for data in enemies_data:
                 if data.get("ambush"):        # 伏擊房觸發時才生（_start_ambush）
                     continue
-                if data["enemy"] != "slimer":
-                    map_warn(
-                        self.current_map_path,
-                        f"圖層 enemies 的小怪（物件 id={data['id']}）的 enemy='{data['enemy']}' 不認得。"
-                        f"請改成 enemy=slimer（string）。目前用 slimer。",
-                    )
                 specs.append(
                     {
                         "spawn_id": f"{map_key}:enemy_{data['id']}",
-                        "cls": Slimer,
+                        "cls": self._enemy_class(data),
                         "x": data["x"],
                         "y": data["y"],
                         "patrol_range": data["patrol_range"],
@@ -687,6 +693,18 @@ class Game:
             return specs
 
         return []
+
+    def _enemy_class(self, data):
+        """enemies 圖層的 enemy 屬性 -> 小怪類別；不認得的用 Slimer。"""
+        cls = ENEMY_CLASSES.get(data["enemy"])
+        if cls is None:
+            map_warn(
+                self.current_map_path,
+                f"圖層 enemies 的小怪（物件 id={data['id']}）的 enemy='{data['enemy']}' 不認得。"
+                f"請改成 enemy={' 或 enemy='.join(ENEMY_CLASSES)}（string）。目前用 slimer。",
+            )
+            cls = Slimer
+        return cls
 
     def _outpost_spawn_count(self):
         """Number of regular enemy spawns marked is_outpost."""
@@ -1121,6 +1139,10 @@ class Game:
             if d["zone"] == "torch":
                 key = f"{self.map_name()}:{d['id']}"
                 self.torches.append(Torch(d, key, lit=d.get("lit") or key in self.opened_doors))
+        self.dark_areas = self._load_dark_areas(zd)
+        self._load_ruins(zd)
+        self._load_throne(zd)
+        self._load_chapel(zd)
         for pad in self.bounce_pads:
             self._set_platform(pad.rect, False)
         self.bounce_pads = [BouncePad(d) for d in zd if d["zone"] == "bounce"]
@@ -1176,7 +1198,7 @@ class Game:
         for data in getattr(self.game_map, "enemies_data", []):
             if not data.get("ambush") or not room.rect.collidepoint(data["x"], data["y"] - 1):
                 continue
-            mob = Slimer(
+            mob = self._enemy_class(data)(
                 self.player,
                 start_x=data["x"],
                 ground_y=data["y"],
@@ -1192,8 +1214,7 @@ class Game:
         self._rebuild_sprite_groups()
         self._show_zone_message("AMBUSH!")
         self.audio.play_sfx("encounter")
-        self.screen_shake_timer = 0.3
-        self.screen_shake_intensity = 5.0
+        self.fx.shake(5.0, 0.3)
         print(f"[Ambush] Started {room.zone_key}: {len(room.mobs)} slimes")
 
     def _update_ambushes(self, dt):
@@ -1236,7 +1257,8 @@ class Game:
         zones = []
         for data in self.game_map.zones_data:
             if data["zone"] in ("crumble", "pendulum", "rockfall", "pogo_orb", "ambush",
-                                "torch", "bounce", "water", "poison", "light_bridge", "sign"):   # 另外處理（self.crumbles 等）
+                                "torch", "bounce", "water", "poison", "light_bridge", "sign", "dark",
+                                "cold", "leak", "corrupt", "storm", "light_shaft"):   # 另外處理（self.crumbles、self.ruins、self.throne 等）
                 continue
             zone_key = f"{self.map_name()}:{data['id']}"
             zones.append(Zone(data, zone_key, opened=zone_key in self.opened_doors))
@@ -1300,11 +1322,110 @@ class Game:
                     if wall.kind == "crystal" and wall.coins > 0:    # 水晶礦：掉金幣
                         spawn_coin_burst(wall.rect.centerx, wall.rect.top, self.game_map,
                                          self.coins_group, count=wall.coins)
-                    self.screen_shake_timer = 0.25
-                    self.screen_shake_intensity = 4.0
+                    self.fx.shake(4.0, 0.25)
                     print(f"[Zone] Breakable wall broken: {wall.zone_key}")
                 else:
                     self.audio.play_sfx("hit")
+
+    def _load_dark_areas(self, zones_data):
+        """zones 的 zone=dark：變暗的區域 [(rect, darkness)]，點亮的火把會照開。
+        main_world 沒畫的話，用預設的二樓範圍。"""
+        areas = [(pygame.Rect(d["rect"]), d["darkness"]) for d in zones_data if d["zone"] == "dark"]
+        if not areas and self.is_main_world():
+            top, bottom = MAIN_WORLD_2F_DARK_Y
+            areas = [(pygame.Rect(0, top, self.game_map.width, bottom - top), DARK_AREA_DEFAULT_DARKNESS)]
+            map_warn(
+                self.current_map_path,
+                f"二樓沒有變暗的範圍。請在圖層 zones 新增矩形蓋住整個二樓（x=0 y={top} "
+                f"w={self.game_map.width} h={bottom - top}），屬性 zone=dark、"
+                f"darkness={DARK_AREA_DEFAULT_DARKNESS}（int，選填，0～255）。"
+                f"目前用程式預設範圍 y={top}～{bottom}、darkness={DARK_AREA_DEFAULT_DARKNESS}。",
+            )
+            if not any(areas[0][0].colliderect(t.rect) for t in self.torches):
+                map_warn(
+                    self.current_map_path,
+                    f"二樓沒有火把。請在圖層 zones 新增點（掛在牆上、離地約 40，例如 x=1500 y=1960），"
+                    f"屬性 zone=torch、flag=f2_torches（string，選填）、radius=160（float，選填）。"
+                    f"目前二樓只有玩家身邊的光。",
+                )
+        return areas
+
+    def _load_ruins(self, zones_data):
+        """zones 的 zone=cold（冷色區）和 zone=leak（漏水點）。main_world 沒畫冷色區的話，用預設的三樓範圍。"""
+        cold = [pygame.Rect(d["rect"]) for d in zones_data if d["zone"] == "cold"]
+        leaks = [d for d in zones_data if d["zone"] == "leak"]
+        if not cold and self.is_main_world():
+            top, bottom = MAIN_WORLD_3F_COLD_Y
+            cold = [pygame.Rect(0, top, self.game_map.width, bottom - top)]
+            map_warn(
+                self.current_map_path,
+                f"三樓沒有冷色區。請在圖層 zones 新增矩形蓋住整個三樓（x=0 y={top} "
+                f"w={self.game_map.width} h={bottom - top}，下緣貼地板），屬性 zone=cold。"
+                f"目前用程式預設範圍 y={top}～{bottom}。",
+            )
+        if not leaks and self.is_main_world():
+            map_warn(
+                self.current_map_path,
+                f"三樓沒有漏水點。請在圖層 zones 新增直的矩形（寬 16，上緣＝天花板 y={MAIN_WORLD_3F_COLD_Y[0]}、"
+                f"下緣＝地板），屬性 zone=leak、interval=1.5（float，選填）、offset=0（float，選填）。"
+                f"目前三樓不會滴水。",
+            )
+        self.ruins.load(cold, leaks, self.game_map)
+
+    def _load_throne(self, zones_data):
+        """zones 的 zone=corrupt（四樓王座廳色調）。越靠近通往 boss5_arena 的傳送門越紅。"""
+        areas = [pygame.Rect(d["rect"]) for d in zones_data if d["zone"] == "corrupt"]
+        if not areas and self.is_main_world():
+            top, bottom = MAIN_WORLD_4F_CORRUPT_Y
+            areas = [pygame.Rect(0, top, self.game_map.width, bottom - top)]
+            map_warn(
+                self.current_map_path,
+                f"四樓沒有王座廳色調範圍。請在圖層 zones 新增矩形蓋住整個四樓（x=0 y={top} "
+                f"w={self.game_map.width} h={bottom - top}），屬性 zone=corrupt。"
+                f"目前用程式預設範圍 y={top}～{bottom}。",
+            )
+        focus = None
+        if areas:
+            for p in getattr(self.game_map, "portals", []) or []:
+                r = pygame.Rect(p["rect"])
+                if "boss5" in str(p.get("target_map", "")) and any(a.colliderect(r) for a in areas):
+                    focus = r.center
+                    break
+            if focus is None:
+                map_warn(
+                    self.current_map_path,
+                    "zone=corrupt 範圍裡沒有通往 boss5_arena.tmx 的傳送門。請在圖層 portals 放傳送門"
+                    "（target=boss5_arena.tmx）。目前整區色調一樣深，也沒有王座牆心跳和傳送門氣場。",
+                )
+        storms = [pygame.Rect(d["rect"]) for d in zones_data if d["zone"] == "storm"]   # 選用，沒放就不下雨
+        self.throne.load(areas, focus, storms)
+
+    def _load_chapel(self, zones_data):
+        """zones 的 zone=light_shaft（教堂窗光）。boss2_arena 沒畫的話，用背景三扇窗的預設位置。"""
+        shafts = [pygame.Rect(d["rect"]) for d in zones_data if d["zone"] == "light_shaft"]
+        if not shafts and self.map_name() == "boss2_arena.tmx":
+            shafts = [pygame.Rect(r) for r in BOSS2_DEFAULT_SHAFTS]
+            x, y, w, h = BOSS2_DEFAULT_SHAFTS[1]
+            map_warn(
+                self.current_map_path,
+                f"沒有窗光。請在圖層 zones 新增矩形（左上＝窗戶、右下＝地板上的光斑，例如 x={x} y={y} "
+                f"w={w} h={h}），屬性 zone=light_shaft。目前用程式預設的三道光。",
+            )
+        self.chapel.load(shafts, self.game_map)
+
+    def _draw_dark_areas(self):
+        """二樓這類局部變暗區：光源只有暗區裡點亮的火把（拿到手電筒後再加上手電筒）。"""
+        cam_x, cam_y = self.camera_x, self.camera_y
+        rects = [r for r, _ in self.dark_areas]
+        ov = self.dark_overlay
+        for torch in self.torches:
+            if torch.lit and any(torch.rect.colliderect(r) for r in rects):
+                ov.add_glow(torch.rect.centerx - cam_x, torch.rect.centery - cam_y, torch.radius, TORCH_GLOW)
+        ov.draw(
+            self.world_surface, self.dark_areas, self.player, cam_x, cam_y,
+            has_flashlight=bool(self.flags.get("has_flashlight", False)),
+            dt=getattr(self, "_last_dt", 1 / 60),
+        )
 
     def _light_torch(self, torch):
         """點亮火把；同一組（同 flag）全部亮了就設旗標。"""
@@ -1356,7 +1477,7 @@ class Game:
             if not was_in and torch.can_interact:
                 self.audio.play_sfx("prompt_pop")
         for pad in self.bounce_pads:
-            pad.update(dt)
+            pad.update(dt, pr, self.player.on_ground)
         for liquid in self.liquids:
             liquid.update(dt)
         for lb in self.light_bridges:
@@ -1371,11 +1492,27 @@ class Game:
         if self.is_basement():
             w, h = self.world_surface.get_size()
             self.ambience.update(raw_dt, self.camera_x, self.camera_y, w, h)
+        if self.ruins.active:
+            w, h = self.world_surface.get_size()
+            self.ruins.update(dt, self.camera_x, self.camera_y, w, h,
+                              self.player.pos_y, shake=self.fx.shake_magnitude())
+        if self.chapel.active:
+            self.chapel.update(dt, self.boss, self.chests, fx=self.fx, player=self.player)
+        if self.throne.active:
+            w, h = self.world_surface.get_size()
+            self.throne.update(dt, self.camera_x, self.camera_y, w, h, self.player,
+                               self.zones, self.triggers, fx=self.fx)
+        # 三樓積水（zone=leak 下緣）：站在上面就濕滑
+        p = self.player
+        p.slippery = bool(p.on_ground and self.ruins.puddle_at(p.pos_x, p.pos_y))
 
     def _after_player_cave(self, dt):
-        """玩家更新之後：踩到蘑菇就彈起來；泡在水裡下沉變慢；毒沼持續扣血。"""
+        """玩家更新之後：踩到蘑菇就彈起來；泡在水裡下沉變慢；毒沼持續扣血；積水上跑會濺水。"""
         p = self.player
         pr = p.collision_rect
+        puddle = self.ruins.puddle_at(p.pos_x, p.pos_y) if p.on_ground else None
+        if puddle is not None:
+            puddle.stir(p.pos_x, p.velocity_x, p.skidding, dt)
         for pad in self.bounce_pads:
             if (
                 p.on_ground
@@ -1433,8 +1570,7 @@ class Game:
             self.audio.play_sfx("player_death" if p.player_hp <= 0 else "player_hurt")
         p.status_timer = 0.6
         p.invincible_timer = max(p.invincible_timer, PLAYER_IFRAME_DURATION)
-        self.screen_shake_timer = 0.2
-        self.screen_shake_intensity = 5.0
+        self.fx.shake(5.0, 0.2)
         print(f"[Fall] dropped {drop:.0f}px -> -{damage} HP")
 
     def _hurt_by_spike(self, zone):
@@ -1711,7 +1847,7 @@ class Game:
 
         self.time_scale = 1.0
         self.bullet_time_timer = 0.0
-        self.hitstop_timer = 0.0
+        self.fx.reset()
         self.screen_dim_timer = 0.0
         self.zoom_scale = 1.0
         self.is_transitioning = False
@@ -2082,7 +2218,7 @@ class Game:
     # Perfect Parry: Bullet Time, 1.15x Camera Zoom & Speed Lines
     # ------------------------------------------------------------------
     def trigger_bullet_time(self, focus_x=None, focus_y=None):
-        self.hitstop_timer = HITSTOP_DURATION
+        self.fx.hitstop_timer = HITSTOP_DURATION
         self.screen_dim_timer = BULLET_TIME_DURATION + 0.15
         self.time_scale = BULLET_TIME_SCALE
         self.bullet_time_timer = BULLET_TIME_DURATION
@@ -2108,7 +2244,7 @@ class Game:
         target.blit(img, img.get_rect(center=center))
 
     def draw_parry_speed_lines(self, target_surface):
-        if self.time_scale >= 0.95 and self.hitstop_timer <= 0.0:
+        if self.time_scale >= 0.95 and self.fx.hitstop_timer <= 0.0:
             return
 
         fx = self.zoom_focus_world[0] - self.camera_x
@@ -2556,8 +2692,8 @@ class Game:
                 rise_speed=22.0,
             )
         )
-        self.screen_shake_timer = 1.60
-        self.screen_shake_intensity = 2.5
+        # 過場期間震動不會倒數（和原本一樣），所以用 set_shake 精確重現原本的強度變化
+        self.fx.set_shake(2.5, 1.60)
         self.audio.play_sfx("blaster_charge")
         self.audio.play_sfx("encounter")
 
@@ -2581,8 +2717,7 @@ class Game:
                 self.rift_cutscene_stage = 2
                 self.audio.play_sfx("blaster_charge")
                 self.audio.play_sfx("portal_warp")
-                self.screen_shake_timer = max(self.screen_shake_timer, 1.80)
-                self.screen_shake_intensity = 5.5
+                self.fx.set_shake(5.5, max(self.fx.shake_remaining(), 1.80))
 
         elif self.rift_cutscene_stage == 2:
             # 1.60s .. 3.40s: Strong gravity suction lifts & pulls struggling player toward rift core
@@ -2598,8 +2733,7 @@ class Game:
             if t >= 3.40:
                 self.rift_cutscene_stage = 3
                 self.audio.play_sfx("jce_shatter")
-                self.screen_shake_timer = max(self.screen_shake_timer, 0.95)
-                self.screen_shake_intensity = 11.5
+                self.fx.set_shake(11.5, max(self.fx.shake_remaining(), 0.95))
 
         elif self.rift_cutscene_stage == 3:
             # 3.40s .. 4.30s: Swallowed into core + Red/Black/White Impact Frames & Screen Shatter
@@ -2611,7 +2745,7 @@ class Game:
                 # Stage 4: Pitch-black cut with shrinking center cross-star & map switch to main_world.tmx!
                 self.rift_cutscene_stage = 4
                 self.rift_blackout_alpha = 255
-                self.screen_shake_intensity = 7.0
+                self.fx.set_shake(7.0, self.fx.shake_remaining())
                 self.audio.play_sfx("portal_warp")
 
                 target_trigger = MapTrigger(
@@ -2756,16 +2890,14 @@ class Game:
         # 2. Update screen dimming, screen shake & portal unlock banner timers
         if self.screen_dim_timer > 0.0:
             self.screen_dim_timer = max(0.0, self.screen_dim_timer - raw_dt)
-        if self.screen_shake_timer > 0.0:
-            self.screen_shake_timer = max(0.0, self.screen_shake_timer - raw_dt)
+        self.fx.update(raw_dt)
         if self.portal_unlock_banner_timer > 0.0:
             self.portal_unlock_banner_timer = max(
                 0.0, self.portal_unlock_banner_timer - raw_dt
             )
 
-        # 3. Hitstop freeze frame on Perfect Parry
-        if self.hitstop_timer > 0.0:
-            self.hitstop_timer = max(0.0, self.hitstop_timer - raw_dt)
+        # 3. Hitstop freeze frame (Perfect Parry, Boss death, ...)
+        if self.fx.consume_hitstop(raw_dt):
             for vfx in list(self.vfx_group):
                 vfx.update(raw_dt * 0.12)
             return
@@ -2902,11 +3034,13 @@ class Game:
             )
             shake_req = getattr(self.boss, "pending_screen_shake", 0.0)
             if shake_req > 0.0:
-                self.screen_shake_timer = max(self.screen_shake_timer, shake_req)
+                shake_px = getattr(self.boss, "pending_shake_intensity", 0.0) or SHAKE_DEFAULT_INTENSITY
+                self.fx.shake(shake_px, shake_req)
                 self.boss.pending_screen_shake = 0.0
+                self.boss.pending_shake_intensity = 0.0
             death_hs = getattr(self.boss, "pending_death_hitstop", 0.0)
             if death_hs > 0.0:
-                self.hitstop_timer = max(self.hitstop_timer, death_hs)
+                self.fx.hitstop(death_hs)
                 self.boss.pending_death_hitstop = 0.0
 
         for mob in list(self.regular_enemies):
@@ -3056,32 +3190,23 @@ class Game:
 
         elif self.state in (State.PLAYING, State.PAUSED):
             # ==================== Pass 1: Render Game World onto self.world_surface ====================
-            shake_dx = 0
-            shake_dy = 0
-            if self.screen_shake_timer > 0.0:
-                mag = int(round(self.screen_shake_intensity * min(1.0, self.screen_shake_timer * 2.5)))
-                if mag > 0:
-                    shake_dx = random.randint(-mag, mag)
-                    shake_dy = random.randint(-mag, mag)
-
+            # 震動不在這裡套用：整個世界畫完後，在 _blit_world_with_zoom 一起平移（角色和地板同步晃動）
             if self.is_sans_arena():
-                self.world_surface.blit(self.sans_background, (shake_dx, shake_dy))
+                self.world_surface.blit(self.sans_background, (0, 0))
             elif self.is_main_world():
                 # Smooth golden-amber background cross-fade: Antechamber Outpost -> Bright Judgement Hall!
-                self.world_surface.blit(self.outpost_background, (shake_dx, shake_dy))
+                self.world_surface.blit(self.outpost_background, (0, 0))
                 blend = max(0.0, min(1.0, (self.camera_x - 1600.0) / 520.0))
                 if blend > 0.02:
                     if blend >= 0.99:
-                        self.world_surface.blit(self.sans_background, (shake_dx, shake_dy))
+                        self.world_surface.blit(self.sans_background, (0, 0))
                     else:
                         fg_bg = self.sans_background.copy()
                         fg_bg.set_alpha(int(255 * blend))
-                        self.world_surface.blit(fg_bg, (shake_dx, shake_dy))
+                        self.world_surface.blit(fg_bg, (0, 0))
             else:
-                self.world_surface.blit(self.background, (shake_dx, shake_dy))
-            self.game_map.draw(
-                self.world_surface, self.camera_x - shake_dx, self.camera_y - shake_dy
-            )
+                self.world_surface.blit(self.background, (0, 0))
+            self.game_map.draw(self.world_surface, self.camera_x, self.camera_y)
 
             # 1. Draw Guided Tutorial world elements (gates, spikes, signposts, dummy/guardian UI)
             if self.tutorial_manager is not None:
@@ -3159,11 +3284,13 @@ class Game:
                 dim_ratio = min(1.0, self.screen_dim_timer / 0.35)
                 dim_alpha = (
                     int(130 * dim_ratio)
-                    if self.hitstop_timer > 0.0
+                    if self.fx.hitstop_timer > 0.0
                     else int(95 * dim_ratio)
                 )
                 self.parry_dim_overlay.fill((10, 16, 36, max(25, dim_alpha)))
                 self.world_surface.blit(self.parry_dim_overlay, (0, 0))
+            # 3a. 通用壓暗（Boss 大招蓄力等，self.fx.dim(...)）：一樣蓋在背景之上、角色之下
+            self.fx.draw_dim(self.world_surface)
 
             # 3b. Layer 1 Background Distortion VFX (behind characters, e.g. Vergil Judgement Cut End)
             for vfx in self.vfx_group:
@@ -3223,6 +3350,14 @@ class Game:
             # 7. Draw black radial manga speed lines during Perfect Parry
             self.draw_parry_speed_lines(self.world_surface)
 
+            # 7a. 三樓破舊大殿：漏水、碎屑、灰塵、冷霧，最後整區蓋冷色（角色也一起變冷）
+            self.ruins.draw(self.world_surface, self.camera_x, self.camera_y)
+            # 7a-2. 四樓王座廳：越走越紅、傳送門氣場、王座牆心跳、國王光、火星、暗角
+            self.throne.draw(self.world_surface, self.camera_x, self.camera_y,
+                             self.player, self.zones, self.triggers, self.npcs, self.rockfalls)
+            # 7a-3. boss2_arena 教堂：窗光、灰塵、Vergil 階段變化、碎玻璃、勝利金光
+            self.chapel.draw(self.world_surface, self.camera_x, self.camera_y)
+
             # 7b. Basement flashlight darkness (world_surface only -> zoom applies; HUD stays bright)
             if self.is_basement() and not self.debug_mode:
                 self.ambience.draw_dust(self.world_surface, self.camera_x, self.camera_y)
@@ -3271,11 +3406,21 @@ class Game:
                     self.player,
                     self.camera_x,
                     self.camera_y,
-                    shake_dx,
-                    shake_dy,
+                    0,
+                    0,
                     getattr(self, "_last_dt", 1 / 60),
                 )
                 self.ambience.draw_fireflies(self.world_surface, self.camera_x, self.camera_y)
+            # 7c. 局部變暗（main_world 二樓）：點亮的火把照開黑暗、疊暖色光暈
+            elif self.dark_areas and not self.debug_mode:
+                self._draw_dark_areas()
+            # 7d. 會發光的部分（蝙蝠眼睛）畫在黑暗之上，暗處也看得到
+            for mob in self.regular_enemies:
+                if mob.alive() and hasattr(mob, "draw_glow"):
+                    mob.draw_glow(self.world_surface, self.camera_x, self.camera_y)
+            # 7e. 彈跳蘑菇的提示框（zones 的 zone=bounce 有填 text 的才有）
+            for pad in self.bounce_pads:
+                pad.draw_hint(self.world_surface, self.camera_x, self.camera_y, self.font_prompt)
 
             # 8. Floating combat feedback text above Player (Tutorial only to keep Boss combat clean!)
             if self.is_tutorial and self.player.status_timer > 0.0 and self.player.status_text:
@@ -3334,6 +3479,10 @@ class Game:
 
             # ==================== Pass 2: Apply Dynamic Camera Zoom (1.40x Boss Intro / 1.15x Parry) onto self.screen ====================
             self._blit_world_with_zoom()
+            # 整個世界一起震動（暫停畫面不震）；之後才畫黑邊、HUD，所以它們不會跟著晃
+            self.fx.apply_shake(self.screen, enabled=(self.state == State.PLAYING))
+            # 命中閃光（self.fx.flash(...)）：蓋在世界上、HUD 之下
+            self.fx.draw_flash(self.screen)
 
             # Cinema Letterbox black bars during Boss Intro Cutscene
             if self.intro_letterbox_ratio > 0.01:

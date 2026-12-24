@@ -96,7 +96,8 @@ class BaseBoss(pygame.sprite.Sprite):
         self.hit_invuln_timer = 0.0
         self.invincible = False
         self.is_dead = False
-        self.pending_screen_shake = 0.0
+        self.pending_screen_shake = 0.0       # 震動秒數（Main 讀完歸零）
+        self.pending_shake_intensity = 0.0    # 震動強度 px；0 = 用 SHAKE_DEFAULT_INTENSITY
         self.pending_death_hitstop = 0.0
         self.dying_dialogue_text = ""
 
@@ -427,6 +428,7 @@ class BaseBoss(pygame.sprite.Sprite):
         self.invincible = False
         self.is_dead = False
         self.pending_screen_shake = 0.0
+        self.pending_shake_intensity = 0.0
         self.pending_death_hitstop = 0.0
         self.dying_dialogue_text = ""
         for k in self.skill_cooldowns:
