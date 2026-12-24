@@ -16,6 +16,8 @@ COLOR_BORDER = (150, 160, 190)
 COLOR_SOLID = (88, 104, 140)
 COLOR_PLATFORM = (80, 220, 235)
 COLOR_LIFT = (255, 170, 60)          # 升降平台（每幀照目前位置畫）
+COLOR_TORCH = (255, 160, 60)
+COLOR_TORCH_OFF = (110, 80, 60)
 COLOR_SLOPE = (88, 104, 140)
 COLOR_PORTAL = (235, 70, 220)
 COLOR_VIEW = (215, 220, 235)
@@ -98,7 +100,7 @@ class Minimap:
             self._fog = fog
 
     # ------------------------------------------------------------------
-    def draw(self, screen, game_map, player, camera_x, camera_y, lifts=(), crumbles=()):
+    def draw(self, screen, game_map, player, camera_x, camera_y, lifts=(), crumbles=(), torches=()):
         if not self.visible or game_map is None:
             return
         if game_map is not self._map_ref:
@@ -140,6 +142,10 @@ class Minimap:
             r = c.rect
             x, y = ox + int(r.x * s), oy + int(r.y * s)
             pygame.draw.line(screen, COLOR_PLATFORM, (x, y), (x + max(1, round(r.w * s)) - 1, y), 1)
+        for t in torches:                       # 火把：點亮的是橘點，沒點的是暗點
+            c = COLOR_TORCH if t.lit else COLOR_TORCH_OFF
+            x, y = ox + int(t.rect.centerx * s), oy + int(t.rect.centery * s)
+            pygame.draw.rect(screen, c, (x - 1, y - 1, 3, 3))
         if self._fog is not None:
             screen.blit(self._fog, (ox, oy))
 

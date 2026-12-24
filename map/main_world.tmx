@@ -203,7 +203,7 @@
    </properties>
   </object>
   <object id="85" x="336" y="624" width="5856" height="160"/>
-  <object id="91" x="864" y="1872" width="96" height="128">
+  <object id="91" x="768" y="1872" width="96" height="128">
    <properties>
     <property name="require_boss" value="sans"/>
     <property name="spawn_x" type="int" value="280"/>
@@ -593,7 +593,7 @@
     <property name="type" value="talk"/>
    </properties>
   </object>
-  <object id="115" name="Librarian" x="700" y="1936" width="40" height="64">
+  <object id="115" name="Librarian" x="912" y="1936" width="40" height="64">
    <properties>
     <property name="npc_id" value="librarian"/>
     <property name="type" value="talk"/>

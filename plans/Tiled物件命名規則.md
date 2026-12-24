@@ -28,7 +28,8 @@
 | `main_world` | 主世界：金色地板自動繪製、前哨站小怪、Sans、傳送門要打倒 Sans 才開 |
 | `tutorial` | 教學關：教學系統、藍色地板自動繪製 |
 | `sans_arena` | Sans 競技場 |
-| `boss1` / `bass1` | Vergil 競技場 |
+| `boss1` / `bass1` / `boss2_arena` | Vergil 競技場（現在流程用 `boss2_arena`：2F 的門進去） |
+| `boss3_arena` / `boss4_arena` / `boss5_arena` | 史萊姆 Boss 場：`enemies` 圖層的史萊姆全死就算打倒 Boss（代號 `boss3` / `boss4` / `boss5`）；`boss5` 打倒後進結局 |
 | `basement` | 地下室：FALL 轉場、手電筒、小地圖迷霧（小任務 10–15 會用） 🛠 |
 
 注意：`main_world`、`tutorial`、`sans_arena` 這三張圖裡，夠寬的地面 collision 會被程式直接畫上地板磚。你在 Tiled 畫的地板圖塊可能會被蓋住，這是正常的。
@@ -44,9 +45,10 @@
 | `portals`（建議名，見下） | 傳送門、一樓地洞 `hole` | ✅ |
 | `npcs` | NPC、商人 | 🛠 小任務 04、05 |
 | `chests` | 寶箱 | 🛠 |
-| `enemies` | 小怪出生點 | 🛠（目前寫死在程式裡） |
-| `zones` | 進度觸發區、暗走廊隱形牆、王座門、電梯開關 | 🛠 |
+| `enemies` | 小怪出生點 | ✅ |
+| `zones` | 進度觸發區、暗走廊隱形牆、王座門、電梯開關、電梯 | 🛠 |
 | `lights` | 地下室額外光源 | 🛠（選用） |
+| `start` | 主世界玩家出生點（一個點） | ✅ |
 
 圖塊圖層 (Tile Layer) 和圖片圖層 (Image Layer) 名字隨意，程式照順序全部畫出來。物件圖層本身不會被畫出來，只拿來給程式讀。
 
@@ -64,6 +66,7 @@
 | 矩形 + `one_way` | 單向平台：下面可以跳上來，S+空白往下掉 | `one_way` (bool) = true |
 | 矩形 + `one_way` + `invisible_art` | 單向平台，但程式不畫石板（你自己用圖塊畫外觀時用） | `invisible_art` (bool) = true |
 | 多邊形 (Polygon) | 斜坡，至少 3 個點 | 不用設 |
+| 矩形 + `lift` | 升降平台：上下移動、每站停一下，站上去會被載著走 | `lift` (bool)=true、`lift_stops` (string)=`2704,2000,1312,624`（每站的地板表面 y）、`lift_speed` (float)=200、`lift_wait` (float)=1.5 |
 
 範例：
 
@@ -86,6 +89,7 @@
 | `target` (string) | 目標地圖檔名，例如 `basement.tmx`（會自動去 `map/` 找） | ✅ 必填 |
 | `spawn_x` (float) | 到了目標地圖的出生 x（像素） | ✅ 必填 |
 | `spawn_y` (float) | 到了目標地圖的出生 y＝地板表面 y | ✅ 必填 |
+| `require_boss` (string) | 要先打倒的 Boss：`sans`、`vergil`、`boss3`、`boss4`、`boss5`；沒打倒前門不開 | 選填 |
 
 `target_map` 和 `target map` 也讀得到，但統一用 `target`。
 
@@ -105,11 +109,11 @@
 - 一般傳送門是「站上去按 [E]」。在 `main_world`、`tutorial`、Boss 競技場裡，**傳送門要等該關清完（main_world 是打倒 Sans）才會出現**；其他地圖一開始就是開的。
 - 忘了填 `spawn_x`/`spawn_y` 會出生在 (100, 100)，很容易卡牆（小任務 01 會改成用地面高度，但還是請填）。
 - 取 `spawn_x`、`spawn_y` 最快的方法：打開**目標地圖**，在出生位置隨手放一個點物件，抄它的 X、Y，然後刪掉。
-- 🛠 地下室出口「打倒 Vergil 後才開」目前做不到：`basement` 不在「要清關才開」的名單裡，出口會一開始就開。需要程式加一個屬性，建議叫 `require_boss` (string) = `vergil`。
+- `require_boss` 決定 Boss 順序：主世界 2F 門 `sans`、地下室 B2 門 `vergil`、3F 門 `boss4`、4F 最終 Boss 門 `boss3`。
 
 ### 4.3 一樓地洞 `hole` ✅
 
-跟傳送門一樣，只是**物件名稱必須是 `hole`**（不分大小寫）。程式看到這個名字就把它變成隱藏、永遠開著、「站在上面按跳」觸發的入口。
+跟傳送門一樣，只是**物件名稱必須是 `hole`**（值不分大小寫）。名稱請填在 Tiled 物件欄位最上面的 **Name**；如果改用自訂屬性，屬性名要寫小寫 `name`，大寫 `Name` 讀不到，地洞會變成一般傳送門。程式看到這個名字就把它變成隱藏、永遠開著、「站在上面按跳」觸發的入口。
 
 ```
 圖層 portals（在 main_world.tmx）
@@ -122,6 +126,7 @@
 
 - 矩形要蓋住玩家「站在地板上」時的身體，因為判定是「重疊 + 起跳」。
 - 地洞本身在畫面上看不到，靠美術和管家的台詞提示。
+- 加屬性 `requires` (string) = `has_flashlight`：沒有手電筒時跳不下去，會顯示 "It's too dark to go down."。沒填就永遠開著。
 - 🛠 從空中掉下來（小任務 11）會由程式把玩家放在 `spawn_y` 上方約 200px，所以 `spawn_y` 照樣填地板 y，上方留 200px 以上的空間，不要有天花板。
 
 ### 4.4 存檔點 `checkpoints` ✅
@@ -150,11 +155,11 @@
 | --- | --- | --- |
 | 形狀 | **矩形**，寬 32–48、高 64，底邊貼地板（不要用點，04 讀的是寬高） | ✅ |
 | 物件名稱 (Name) | 對話框上顯示的名字，例如 `管家` | ✅ |
-| `dialogue` (string) | 台詞，多句用 `\|` 分開 | ✅ |
+| `dialogue` (string) | 台詞，多句用 `\|` 分開 | 選填 |
 | `type` (string) | `talk`（預設）或 `shop`；`shop` 講完會開商店 | 商人必填 |
 | `sprite` (string) | 角色圖路徑，例如 `assets/npc/butler.png`；沒有圖會畫像素小人 | 選填 |
 | `portrait` (string) | 頭像路徑 | 選填 |
-| `npc_id` (string) | 固定代號：`butler`、`merchant`、`librarian`、`knight`、`miner`、`basement_merchant`、`tutor` | 🛠 先填好 |
+| `npc_id` (string) | 固定代號：`butler`、`merchant`、`librarian`、`knight`、`guard`、`miner`、`basement_merchant`、`tutor`、`old_king` | ✅ |
 
 ```
 圖層 npcs（在 main_world.tmx）
@@ -172,6 +177,8 @@
 ```
 
 - `type` 是**自訂屬性**，不是 Tiled 右邊的 Class 欄位。
+- NPC 只從這層來，程式不會自己補 NPC；沒放的 NPC 就不會出現，會印 `[地圖待補]`。
+- 有 `npc_id` 的 NPC 台詞看 `npc.py` 的台詞表（隨進度改變），不用填 `dialogue`；有填 `dialogue` 的話，「其他情況」那一段會改用 Tiled 的台詞。
 - `dialogue` 是第一次見面的台詞。「台詞隨進度改變」（規劃文件的管家表格）要靠 `npc_id` 去查程式裡的台詞表，小任務 04、05 沒有做到這一步；交給 agent 時要另外說「用 `npc_id` 屬性對應台詞表」。
 - 礦工在 B1 和 B3 都會出現：放兩個物件、同一個 `npc_id = miner`，顯示哪一個交給程式看旗標決定。🛠
 
@@ -182,24 +189,30 @@
 | 形狀 | 矩形 32×32，底邊貼地板 |
 | `chest_id` (string) | 全遊戲唯一，例如 `f2_bookshelf`、`f3_clock_room` |
 | `coins` (int) | 打開給幾枚金幣 |
+| `item` (string) | 選填：`flashlight`（手電筒）或 `throne_key`（王座之鑰，畫成地上的鑰匙）；有 item 可以不填 coins |
+| `victory` (bool) | 選填：true＝這張圖的 Boss 打倒後才出現 |
 
 ```
 圖層 chests（在 main_world.tmx）
   矩形 x=1200 y=1408 w=32 h=32   chest_id=f2_bookshelf   coins=30
+
+圖層 chests（在 boss4_arena.tmx）
+  矩形 x=644 y=624 w=32 h=32   chest_id=boss4_throne_key   item=throne_key   victory=true
 ```
 
 `chest_id` 是用來記「開過了」的，死掉重生也不會再開一次，所以不能重複。
 
 ### 4.7 小怪 `enemies` 🛠
 
-現在小怪位置寫死在 `Main.py` 的 `_get_regular_enemy_spawn_specs()`，Tiled 放了也沒用。想從地圖讀的話照這個格式先放好：
+小怪只從這層讀（主世界、地下室、Boss 場都一樣），沒有這層就沒有小怪。形狀用點或 80×80 矩形（底邊＝腳底）：
 
 | 欄位 | 填什麼 |
 | --- | --- |
-| 形狀 | 點，放在地板表面 |
+| 形狀 | 點放在地板表面，或 80×80 矩形底邊貼地板 |
 | `enemy` (string) | 種類，目前只有 `slimer` |
 | `patrol_range` (float) | 左右巡邏距離，例如 `90` |
 | `is_outpost` (bool) | 是不是 F1 前哨站的怪（決定 `outpost_cleared`，見小任務 08） |
+| `ambush` (bool) | 伏擊怪：放在 zones 的 `zone=ambush` 矩形裡，玩家走進伏擊房才出現（沒填＝false） |
 
 ```
 圖層 enemies（在 basement.tmx）
@@ -212,10 +225,25 @@
 
 | `zone` 值 | 形狀 | 其他屬性 | 用途 |
 | --- | --- | --- | --- |
-| `flag` | 矩形 | `flag` (string)，例如 `visited_f4` | 玩家走進去就把旗標設成 true |
-| `dark_wall` | 矩形（擋住整條走廊高度） | `requires` = `has_flashlight` | 沒手電筒時是隱形牆 |
-| `door` | 矩形 | `requires` = `has_throne_key`、`locked_text` = `需要王座之鑰` | 王座門，按 [E] |
-| `switch` | 矩形 | `flag` = `elevator_on`、`text` = `電梯已啟動：F1 ⇄ F3` | 電梯開關，按 [E] |
+| `flag` | 矩形 | `flag` (string)，例如 `visited_f4` | 玩家走進去就把旗標設成 true（目前流程沒用到） |
+| `dark_wall` | 矩形（擋住整條走廊高度） | `requires` = `has_flashlight` | 沒手電筒時是隱形牆（目前流程沒用到） |
+| `door` | 矩形 | `requires` = `has_throne_key`、`locked_text` = `You need the Throne Key.` | 王座門，按 [E] |
+| `switch` | 矩形 | `flag` = `elevator_on`、`text` = `The elevator is on.` | 電梯開關，按 [E] |
+| `elevator` | 矩形 64×64 | `requires` = `elevator_on`、`spawn_x`、`spawn_y` (float)、`locked_text` = `The elevator is off.` | 電梯，按 [E] 傳到 (spawn_x, spawn_y) |
+| `spike` | 矩形（高約 16，底邊貼地板） | `damage` (int)=10 | 尖刺：碰到扣血、往上彈；格擋擋不住 |
+| `breakable` | 矩形（例如 48×144） | `hits` (int)=3 | 可破壞牆：攻擊 hits 下碎掉，打碎後永久打開（開新遊戲才恢復） |
+| `crumble` | 矩形（例如 96×16） | `crumble_time` (float)=0.5、`respawn_time` (float)=3.0 | 崩塌平台：單向平台，站上去 crumble_time 秒後碎掉，respawn_time 秒後長回來 |
+| `pendulum` | 矩形＝擺錘掃過的範圍（吊點在上緣中央，擺長＝高，擺幅＝寬，最多 80 度） | `swing_time` (float)=2.0、`offset` (float)=0、`damage` (int)=10 | 擺錘：打到扣血、往擺動方向飛；格擋擋不住 |
+| `rockfall` | 直的矩形（上緣＝天花板、下緣＝地板；寬＝石頭大小 16～40） | `interval` (float)=2.0、`offset` (float)=0、`damage` (int)=10 | 落石：警告 0.6 秒（搖晃＋地上影子）後掉下，砸到扣血；落地後隔 interval 秒再一顆 |
+| `pogo_orb` | **點**（＝球的中心；用矩形也可以，取中心） | 不用 | 下劈水晶球（跟教學關一樣）：打不壞，空中 ↓+攻擊打到會往上彈，每次離地最多連彈 2 次 |
+| `ambush` | 矩形＝整間伏擊房（地板到天花板） | 不用（怪放在 enemies 層、加 `ambush=true`） | 伏擊房：走進去左右落下柵欄、伏擊怪出現；全部打倒才打開，之後不再觸發（開新遊戲才恢復） |
+| `torch` | 點（＝火把中心）或矩形 20×36，掛在牆上、離地約 40 | `flag` (string，同一組填一樣，例如 `b1_torches`)、`radius` (float)=160、`lit` (bool)=false | 牆上火把：按 [E] 點亮，點過永久亮（開新遊戲才恢復）；同一個 flag 的火把全亮就把旗標設成 true（可拿去開 `door` 的 `requires`） |
+| `crystal` | 矩形（例如 32×40，底邊貼地板） | `hits` (int)=3、`coins` (int)=6 | 水晶礦：會發青光，打 hits 下碎掉、掉 coins 枚金幣；不擋路，打碎後永久消失 |
+| `bounce` | 矩形（例如 64×24，底邊貼地板） | `power` (float)=950 | 發光蘑菇：站上去自動彈高（950 約 300px）；同時是單向平台 |
+| `water` | 矩形＝水的範圍（通常放在凹坑裡） | 不用 | 水：在裡面走路速度減半、往下沉變慢 |
+| `poison` | 矩形＝毒沼範圍 | `damage` (int)=5 | 毒沼：跟水一樣變慢，另外每 0.8 秒扣 damage 血 |
+| `sign` | 點（＝告示牌底邊中央，變成 32×40）或矩形 | `text` (string)，例如 `Drop down here.` | 告示牌：玩家走近時在上面顯示 text；沒填 text 就略過 |
+| `light_bridge` | 矩形（例如 96×16） | 不用 | 光之橋：只有被照到（玩家身邊 120px、手電筒光束、點亮的火把範圍）才出現並能站；沒光就淡掉。不是地下室時一直都在 |
 
 ```
 圖層 zones（在 main_world.tmx）
@@ -234,6 +262,23 @@
   點 x=1500 y=1900   radius=90
 ```
 
+### 4.10 出生點 `start` ✅
+
+| 欄位 | 填什麼 |
+| --- | --- |
+| 形狀 | 用**點**，放在地板表面＝玩家腳底；用矩形也可以，玩家站在底邊中央 |
+| 物件名稱、屬性 | 都不用填 |
+
+```
+圖層 start（在 main_world.tmx）
+  點 x=216 y=2704
+```
+
+- 用在：開新遊戲進主世界、教學關結尾過場進主世界。
+- 過場會從點的上方 48px 落下，所以上方 48px 要是空的。
+- 圖層裡只放一個物件；多放的話只用第一個，console 會印警告。
+- 沒有這個圖層時，玩家出生在 x=100 的地面上，console 會印 `[地圖待補]` 警告。
+
 ---
 
 ## 5. 屬性名速查
@@ -242,18 +287,31 @@
 | --- | --- | --- | --- |
 | `one_way` | bool | collisions 矩形 | ✅ |
 | `invisible_art` | bool | collisions 單向平台 | ✅ |
+| `lift`、`lift_stops`、`lift_speed`、`lift_wait` | bool、string、float、float | collisions 升降平台 | ✅ |
 | `target` | string | 傳送門、hole | ✅ |
 | `spawn_x`、`spawn_y` | float | 傳送門、hole | ✅ |
 | `order` | int | checkpoints | ✅ |
 | `dialogue`、`type`、`sprite`、`portrait` | string | npcs | 🛠 04 |
 | `npc_id` | string | npcs | 🛠 |
-| `require_boss` | string | 傳送門 | 🛠 |
-| `chest_id`、`coins` | string、int | chests | 🛠 |
-| `enemy`、`patrol_range`、`is_outpost` | string、float、bool | enemies | 🛠 |
-| `zone`、`flag`、`requires`、`locked_text`、`text` | string | zones | 🛠 |
-| `radius` | float | lights | 🛠 |
+| `require_boss` | string | 傳送門 | ✅ |
+| `requires` | string | zones、hole | ✅ |
+| `chest_id`、`coins`、`item`、`victory` | string、int、string、bool | chests | ✅ |
+| `enemy`、`patrol_range`、`is_outpost` | string、float、bool | enemies | ✅ |
+| `zone`、`flag`、`requires`、`locked_text`、`text` | string | zones（`text` 也用在 sign） | ✅ |
+| `damage` | int | zones（spike、pendulum、rockfall、poison） | ✅ |
+| `hits` | int | zones（breakable、crystal） | ✅ |
+| `coins` | int | zones（crystal） | ✅ |
+| `power` | float | zones（bounce） | ✅ |
+| `lit` | bool | zones（torch，一開始就亮） | ✅ |
+| `crumble_time`、`respawn_time` | float | zones（crumble） | ✅ |
+| `swing_time` | float | zones（pendulum） | ✅ |
+| `offset` | float | zones（pendulum、rockfall） | ✅ |
+| `interval` | float | zones（rockfall） | ✅ |
+| `ambush` | bool | enemies（伏擊怪） | ✅ |
+| `radius` | float | zones（torch）；lights 🛠 | ✅ |
+| `flag` | string | zones（flag、switch、torch） | ✅ |
 
-物件名稱 (Name) 有特別意思的只有兩個：`hole`（地洞）、`starting point`（在 collisions 層會被跳過；**不會**變成出生點，開新遊戲的出生點目前寫死在 x=140）。
+物件名稱 (Name) 有特別意思的只有兩個：`hole`（地洞）、`starting point`（在 collisions 層會被跳過，沒有其他作用）。出生點請用物件圖層 `start`（見 4.10）。
 
 ---
 
@@ -267,9 +325,12 @@
 - [ ] 每個傳送門都有 `target`、`spawn_x`、`spawn_y`，`target` 的檔案真的存在、拼字一樣。
 - [ ] 打開目標地圖確認 `spawn_x`、`spawn_y` 那裡是地板表面，不在牆裡。
 - [ ] 地洞物件名稱是 `hole`；地下室落地點上方 200px 是空的。
+- [ ] `main_world.tmx` 有物件圖層 `start`，裡面只有一個點，在地板表面，上方 48px 是空的。
 - [ ] 傳送門以外的物件都沒有 `target` 屬性。
 - [ ] 每張圖的存檔點 `order` 從 1 開始不重複，點在地板表面。
 - [ ] NPC 是矩形、底邊貼地板，有 Name、`dialogue`、`npc_id`，商人有 `type = shop`。
 - [ ] `chest_id` 全遊戲不重複。
+- [ ] Boss 場：boss2 有手電筒寶箱、boss4 有鑰匙（`victory=true`）；boss3/4/5 有 `enemies` 史萊姆。
+- [ ] 主世界 `zones` 有王座門、電梯開關、電梯；地洞有 `requires=has_flashlight`。
 - [ ] 存檔 (Ctrl+S) 之後用遊戲的 debug 模式看一次：綠框＝牆、藍框＝單向平台、橘框＝斜坡、洋紅框＝傳送門，對得上就可以交出去。
 - [ ] 交出去時告訴 agent：哪幾層是 🛠，請它「照 `plans/Tiled物件命名規則.md` 的名字讀」。
