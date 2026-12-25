@@ -14,6 +14,8 @@ class MapTrigger:
     - Shows `[E] Enter Portal` when the player stands near an unlocked portal.
     """
 
+    debug_open = False   # DEBUG 模式：所有傳送門、地洞都當成開著（不改真正的 unlocked）
+
     def __init__(
         self,
         rect,
@@ -25,6 +27,7 @@ class MapTrigger:
         unlocked=False,
         trigger_mode="interact",
         hidden=False,
+        require_boss="",
     ):
         self.rect = rect if isinstance(rect, pygame.Rect) else pygame.Rect(rect)
         self.interaction_rect = self.rect.inflate(36, 20)
@@ -35,6 +38,7 @@ class MapTrigger:
         self.name = name
         self.trigger_mode = trigger_mode  # "interact" ([E]), "collision" (auto overlap), "hole_jump" (overlap + jump)
         self.hidden = bool(hidden)
+        self.require_boss = require_boss  # "sans" / "vergil"：打倒後才解鎖；空字串 = 沒有條件
 
         self.unlocked = bool(unlocked)
         self.unlock_anim_timer = 0.65 if self.unlocked else 0.0
@@ -58,13 +62,19 @@ class MapTrigger:
             )
         return True
 
+    def is_open(self):
+        """真的解鎖了，或 DEBUG 全開。"""
+        return self.unlocked or MapTrigger.debug_open
+
     def is_locked(self, boss=None):
+        if MapTrigger.debug_open:
+            return False          # DEBUG：連「Boss 還活著」也不擋
         if not self.unlocked:
             return True
         return bool(self.require_boss_dead and boss is not None and boss.alive())
 
     def update(self, raw_dt, player_rect):
-        if not self.unlocked:
+        if not self.is_open():
             self.can_interact = False
             return
         self.anim_timer += raw_dt
@@ -74,7 +84,7 @@ class MapTrigger:
 
     def can_trigger(self, player_rect, boss=None):
         """Only allow portal interaction after the portal is unlocked and player is in range."""
-        if not self.unlocked:
+        if not self.is_open():
             return False
         hit_rect = self.interaction_rect if self.trigger_mode == "interact" else self.rect
         if not hit_rect.colliderect(player_rect):
@@ -85,7 +95,7 @@ class MapTrigger:
 
     def draw(self, screen, camera_x, camera_y, font, boss=None):
         """Render pixel-art portal aura and `[E] Enter Portal` prompt ONLY when unlocked and visible."""
-        if self.hidden or not self.unlocked:
+        if self.hidden or not self.is_open():
             return
 
         cx, cy = self.rect.center
