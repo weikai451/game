@@ -7,6 +7,10 @@ from VFX import draw_floating_prompt_box
 # Portrait box inside DialogueBox is ~108x108; keep NPC portraits within this size
 PORTRAIT_MAX_SIZE = (84, 84)
 
+# NPC 站著時畫出來的身高（px），跟 Sans 一樣高。只影響圖的大小，Tiled 的框和對話範圍不變；
+# Tiled 的框比這個還高時，用框的高度。
+NPC_DRAW_HEIGHT = 93
+
 # npc_id -> [(條件, 台詞)]，由上往下，第一個符合的就用；None = 其他情況
 # 條件裡的 f 是 Game.get_story_flags() 回傳的劇情進度
 NPC_DIALOGUE = {
@@ -156,6 +160,16 @@ def _fit(surface, max_w, max_h):
     return pygame.transform.scale(surface, new_size)
 
 
+def _scale_to_height(frames, height):
+    """所有格用同一個倍率放大，讓第一格（站著）的角色剛好 height px 高；跳起來的格可以更高。"""
+    body = frames[0].get_bounding_rect(min_alpha=40).height or frames[0].get_height()
+    scale = height / max(1, body)
+    return [
+        pygame.transform.scale(f, (max(1, round(f.get_width() * scale)), max(1, round(f.get_height() * scale))))
+        for f in frames
+    ]
+
+
 def _slice_frames(sheet, frames, rows, row):
     """
     把動畫圖切成一格一格（frames 欄 × rows 列，取第 row 列，從 1 開始數）。
@@ -292,20 +306,23 @@ class NPC(pygame.sprite.Sprite):
         self.anim_timer = 0.0
         self.facing_right = True
 
-        # World sprite (fitted to rect height, aligned to rect midbottom)
+        # World sprite (standing pose = NPC_DRAW_HEIGHT, aligned to rect midbottom)
+        draw_h = max(NPC_DRAW_HEIGHT, self.rect.height)
         loaded = _load_image(sprite_path)
         self.fps = fps
         sources = []
         if loaded is not None:
             sources = _slice_frames(loaded, frames, rows, row) if frames > 1 or rows > 1 else []
-            sources = sources or [loaded]
+            if not sources:               # 單張圖：去掉四周的透明邊，腳才會貼地
+                box = loaded.get_bounding_rect(min_alpha=40)
+                sources = [loaded.subsurface(box).copy() if box.width and box.height else loaded]
             if faces_left:
                 sources = [pygame.transform.flip(s, True, False) for s in sources]
-            self.frames = [_fit(s, max(self.rect.width * 3, 1), self.rect.height) for s in sources]
+            self.frames = _scale_to_height(sources, draw_h)
             self.image = self.frames[0]
         else:
             self.image = _draw_placeholder_figure(
-                self.rect.width, self.rect.height, self.name, self.npc_type == "shop",
+                self.rect.width * draw_h // max(1, self.rect.height), draw_h, self.name, self.npc_type == "shop",
                 is_king=self.npc_id == "old_king",
             )
             self.frames = [self.image]

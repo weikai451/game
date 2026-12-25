@@ -271,16 +271,20 @@
  <objectgroup id="11" name="npcs">
   <object id="9" name="Miner" x="3088" y="512" width="40" height="64">
    <properties>
+    <property name="frames" type="int" value="6"/>
     <property name="npc_id" value="miner"/>
+    <property name="rows" type="int" value="2"/>
+    <property name="sprite" value="assets/npcs/miner.png"/>
     <property name="type" value="talk"/>
    </properties>
   </object>
   <object id="12" name="Merchant" x="2432" y="1296" width="40" height="64">
    <properties>
+    <property name="faces_left" type="bool" value="true"/>
     <property name="frames" type="int" value="6"/>
     <property name="npc_id" value="basement_merchant"/>
     <property name="rows" type="int" value="2"/>
-    <property name="sprite" value="assets/npcs/hat_slime.png"/>
+    <property name="sprite" value="assets/npcs/merchant.png"/>
     <property name="type" value="shop"/>
    </properties>
   </object>

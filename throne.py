@@ -415,7 +415,7 @@ class ThroneAmbience:
         # 4. 國王鬼魂的冷藍光
         for npc in npcs:
             if getattr(npc, "npc_id", "") == "old_king" and npc.visible:
-                kx, ky = npc.rect.centerx - cx, npc.rect.centery - cy - 6
+                kx, ky = npc.rect.centerx - cx, npc.rect.bottom - npc.image.get_height() // 2 - cy - 6
                 lvl = max(1, min(8, int(6 + 2 * math.sin(self.t * 1.7))))
                 g = _glow(KING_GLOW_RADIUS, KING_GLOW, lvl)
                 surface.blit(g, (kx - KING_GLOW_RADIUS, ky - KING_GLOW_RADIUS), special_flags=pygame.BLEND_RGB_ADD)

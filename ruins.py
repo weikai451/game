@@ -4,7 +4,7 @@
 - 灰塵：在冷色區裡慢慢往下飄。
 - 碎屑：天花板偶爾掉下灰泥碎片，落到地板彈一下、揚起一點灰，再慢慢消失。
   畫面震動（重落地、Boss 攻擊）時會一次多掉幾片。
-- 冷霧：貼著冷色區底邊（＝地板）緩緩飄的半透明霧。
+- 冷霧：貼著冷色區底邊（＝地板）的半透明霧，固定在地圖上（不跟鏡頭跑），原地慢慢來回飄、忽濃忽淡。
 - 漏水：zones 的 zone=leak，上緣＝天花板漏水點、下緣＝地板。水滴在天花板慢慢長大、掉下來，
   落地濺起水花、積水泛起漣漪，每 interval 秒一滴。
   下緣的地板上有一攤積水（寬 140；矩形寬 >= 64 就用矩形寬）：玩家踩上去會濕滑
@@ -30,6 +30,9 @@ SHAKE_DEBRIS_COOLDOWN = 0.6
 MIST_HEIGHT = 70
 MIST_ALPHA = 60
 MIST_COLOR = (190, 210, 235)
+# 兩層霧各自飄：(左右飄幾 px, 飄的快慢, 起始相位)；數字越大飄越遠 / 越快
+MIST_LAYERS = ((30, 0.35, 0.0), (22, 0.5, 2.1))
+MIST_SINK = 5                     # 上下起伏幾 px
 DRIP_GROW = 0.6                   # 水滴在天花板長大的秒數
 DRIP_GRAVITY = 1100.0
 DRIP_COLOR = (170, 210, 245)
@@ -45,10 +48,10 @@ PUDDLE_FOOT_TOLERANCE = 4         # 腳底離積水表面多近算「踩在上�
 MARGIN = 120
 
 
-def _make_mist_strip(width=512, height=MIST_HEIGHT):
+def _make_mist_strip(width=512, height=MIST_HEIGHT, seed=7):
     """一條可以左右無縫接起來的霧：幾團柔軟的橢圓，越往上越淡。"""
     strip = pygame.Surface((width, height), pygame.SRCALPHA)
-    rng = random.Random(7)
+    rng = random.Random(seed)
     for _ in range(14):
         w = rng.randint(90, 200)
         h = rng.randint(24, 46)
@@ -229,7 +232,7 @@ class RuinsAmbience:
         self._debris_timer = 1.0
         self._shake_cooldown = 0.0
         self._visible = []     # 這一幀看得到的冷色區（世界座標，已經跟畫面取交集）
-        self._mist = _make_mist_strip()
+        self._mists = (_make_mist_strip(), _make_mist_strip(width=704, seed=19))   # 寬度不同，重複的花紋才不明顯
         self._tint = None
         self.collisions = ()
         self.platforms = ()
@@ -394,7 +397,6 @@ class RuinsAmbience:
             surface.fill(DUST_COLOR, (int(x - cx), int(y - cy), 2, 2))
 
         sw, sh = surface.get_size()
-        mw = self._mist.get_width()
         for area in self.areas:
             bottom = area.bottom - cy
             if bottom < 0 or bottom - MIST_HEIGHT > sh:
@@ -405,11 +407,16 @@ class RuinsAmbience:
                 continue
             clip = surface.get_clip()
             surface.set_clip(pygame.Rect(left, bottom - MIST_HEIGHT, right - left, MIST_HEIGHT))
-            for speed, alpha_off in ((12.0, 0), (-7.0, 200)):    # 兩層，往不同方向飄
-                shift = int((self.t * speed - cx * 0.15 + alpha_off) % mw)
-                x = -shift
+            for mist, (sway, speed, phase) in zip(self._mists, MIST_LAYERS):
+                mw = mist.get_width()
+                wave = self.t * speed + phase
+                # 位置只看地圖座標（完整扣掉鏡頭），再加一點來回飄動
+                drift = round(sway * (math.sin(wave) + 0.3 * math.sin(wave * 2.3)))
+                sink = round(MIST_SINK * (0.5 + 0.5 * math.sin(wave * 1.4)))
+                mist.set_alpha(int(215 + 40 * math.sin(wave * 0.9)))
+                x = -((cx - drift) % mw)
                 while x < sw:
-                    surface.blit(self._mist, (x, bottom - MIST_HEIGHT))
+                    surface.blit(mist, (x, bottom - MIST_HEIGHT + sink))
                     x += mw
             surface.set_clip(clip)
 
