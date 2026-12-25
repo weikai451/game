@@ -76,17 +76,17 @@ class HUD:
         """Draw top-left Player HP bar with smooth damage trail and heal fill animation"""
         x, y = 24, 25
         bar_w, bar_h = 300, 24
-        max_hp = getattr(self.player, "max_hp", 100)
-        actual_hp = max(self.player.player_hp, 0)
-        disp_hp = max(0.0, min(float(max_hp), self.player_display_hp))
+        max_hp = max(1.0, float(getattr(self.player, "max_hp", 100)))
+        actual_hp = max(0.0, min(max_hp, float(self.player.player_hp)))
+        disp_hp = max(0.0, min(max_hp, float(self.player_display_hp)))
         god_mode = getattr(self.player, "god_mode", False)
 
         is_healing = disp_hp < actual_hp - 0.1
-        main_hp = disp_hp if is_healing else float(actual_hp)
-        trail_hp = float(actual_hp) if is_healing else max(disp_hp, float(actual_hp))
+        main_hp = disp_hp if is_healing else actual_hp
+        trail_hp = actual_hp if is_healing else max(disp_hp, actual_hp)
 
-        main_ratio = main_hp / max_hp
-        trail_ratio = trail_hp / max_hp
+        main_ratio = max(0.0, min(1.0, main_hp / max_hp))
+        trail_ratio = max(0.0, min(1.0, trail_hp / max_hp))
 
         # 1. Background bar
         pygame.draw.rect(screen, (35, 35, 45), (x, y, bar_w, bar_h), border_radius=4)
@@ -150,11 +150,32 @@ class HUD:
         num_surf = self.font_hud.render(str(coins), False, (255, 225, 120))
         screen.blit(num_surf, (num_x, num_y))
 
+        # 5c. Minimalist Bloodloss Gauge (shown ONLY while bloodloss > 0; auto-hidden otherwise!)
+        bloodloss = float(getattr(self.player, "bloodloss", 0.0))
+        next_badge_y = fy_base + 28
+        if bloodloss > 0.5:
+            bl_w, bl_h = 168, 7
+            bl_x, bl_y = x, fy_base + 28
+            bl_ratio = max(0.0, min(1.0, bloodloss / 100.0))
+            pygame.draw.rect(screen, (26, 12, 16), (bl_x, bl_y, bl_w, bl_h), border_radius=2)
+            fill_col = (255, 62, 82) if bl_ratio >= 0.75 else (196, 24, 46)
+            pygame.draw.rect(
+                screen,
+                fill_col,
+                (bl_x, bl_y, max(2, int(bl_w * bl_ratio)), bl_h),
+                border_radius=2,
+            )
+            pygame.draw.rect(screen, (150, 38, 52), (bl_x, bl_y, bl_w, bl_h), 1, border_radius=2)
+            # Tiny crimson blood droplet pixel marker beside the gauge
+            dx, dy = bl_x + bl_w + 7, bl_y + 3
+            pygame.draw.polygon(screen, (225, 36, 58), [(dx, dy - 4), (dx + 3, dy + 1), (dx, dy + 4), (dx - 3, dy + 1)])
+            next_badge_y = bl_y + 13
+
         # 6. [DEBUG] indicator ONLY when debug mode (F1/TAB) is active (+ [FLY] badge when noclip flying)
         if god_mode:
             god_surf = self.font_hud.render("[DEBUG]", False, (80, 255, 120))
             badge_bg = pygame.Rect(
-                x, fy_base + 28, god_surf.get_width() + 12, god_surf.get_height() + 6
+                x, next_badge_y, god_surf.get_width() + 12, god_surf.get_height() + 6
             )
             pygame.draw.rect(screen, (20, 45, 30), badge_bg, border_radius=4)
             pygame.draw.rect(screen, (80, 255, 120), badge_bg, 1, border_radius=4)
@@ -189,21 +210,22 @@ class HUD:
         if (
             self.boss is None
             or getattr(self.boss, "waiting_for_dialogue", False)
+            or getattr(self.boss, "dormant", False)
             or getattr(self.boss, "state", "") == "DYING"
         ):
             return
 
-        max_hp = getattr(self.boss, "max_health", 100)
-        cur_hp = max(self.boss.boss_health, 0)
-        disp_hp = max(self.boss_display_hp, cur_hp)
+        max_hp = max(1.0, float(getattr(self.boss, "max_health", 100)))
+        cur_hp = max(0.0, min(max_hp, float(self.boss.boss_health)))
+        disp_hp = max(cur_hp, min(max_hp, float(self.boss_display_hp)))
 
         bar_w, bar_h = 520, 24
         x = (WIDTH - bar_w) // 2
         y = 25
 
-        intro_scale = max(0.0, min(1.0, getattr(self.boss, "intro_progress", 1.0)))
-        cur_ratio = (cur_hp / max_hp) * intro_scale
-        disp_ratio = (disp_hp / max_hp) * intro_scale
+        intro_scale = max(0.0, min(1.0, float(getattr(self.boss, "intro_progress", 1.0))))
+        cur_ratio = max(0.0, min(1.0, (cur_hp / max_hp) * intro_scale))
+        disp_ratio = max(0.0, min(1.0, (disp_hp / max_hp) * intro_scale))
 
         pygame.draw.rect(screen, (35, 30, 45), (x, y, bar_w, bar_h), border_radius=4)
         if disp_ratio > 0:
@@ -214,9 +236,11 @@ class HUD:
                 border_radius=4,
             )
         if cur_ratio > 0:
+            boss_name_upper = str(getattr(self.boss, "boss_name", "")).upper()
+            hp_col = (182, 22, 42) if "MOHG" in boss_name_upper else (165, 35, 185)
             pygame.draw.rect(
                 screen,
-                (165, 35, 185),
+                hp_col,
                 (x, y, int(bar_w * cur_ratio), bar_h),
                 border_radius=4,
             )
@@ -237,8 +261,8 @@ class HUD:
         next_label_y = y + bar_h + 14
         max_stam = getattr(self.boss, "max_stamina", 0)
         if max_stam > 0:
-            cur_stam = max(0, getattr(self.boss, "stamina", 0))
-            stam_ratio = (cur_stam / max_stam) * intro_scale
+            cur_stam = max(0, min(max_stam, getattr(self.boss, "stamina", 0)))
+            stam_ratio = max(0.0, min(1.0, (cur_stam / max(1, max_stam)) * intro_scale))
             s_w = 340
             s_h = 12
             sx = (WIDTH - s_w) // 2
@@ -382,3 +406,170 @@ class HUD:
                 (120, 230, 255),
                 (WIDTH // 2, panel_y + 70),
             )
+
+
+# =============================================================================
+# Unified Timed Fade Banner Manager (Boss Defeats & Charm Pickups)
+# =============================================================================
+class TimedBannerManager:
+    """
+    Renders non-overlapping timed screen banners with smooth fade-in / hold / fade-out:
+      - Default 4.0s timeline: 0.30s fade-in -> 3.00s hold -> 0.70s fade-out.
+      - Strictly clamped 0..255 alpha & Pixel Font (antialias=False).
+      - Pause-aware: freezes elapsed timer while ESC / Inventory / Save / Shop /
+        Dialogue / Waygate Modal / Map Transitions are active.
+      - FIFO queue prevents simultaneous Boss defeat & Charm pickup banners from
+        ever overlapping on screen.
+    """
+
+    def __init__(self):
+        self.queue = []
+        self.active = None
+        self.font_demigod = get_pixel_font(52)
+        self.font_boss = get_pixel_font(40)
+        self.font_sub = get_pixel_font(18)
+        self.font_charm = get_pixel_font(18)
+
+    def clear(self):
+        self.queue.clear()
+        self.active = None
+
+    @property
+    def is_active(self):
+        return self.active is not None
+
+    def push(
+        self,
+        title,
+        subtitle="",
+        style="boss",
+        duration=4.0,
+        fade_in=0.30,
+        fade_out=0.70,
+        accent_color=None,
+    ):
+        title = str(title or "").strip()
+        subtitle = str(subtitle or "").strip()
+        if not title:
+            return
+        # Deduplicate back-to-back identical entries
+        if self.active is not None and self.active["title"] == title and self.active["subtitle"] == subtitle:
+            return
+        for item in self.queue:
+            if item["title"] == title and item["subtitle"] == subtitle:
+                return
+
+        dur = max(1.2, float(duration))
+        fi = max(0.05, min(dur * 0.3, float(fade_in)))
+        fo = max(0.10, min(dur * 0.4, float(fade_out)))
+        entry = {
+            "title": title,
+            "subtitle": subtitle,
+            "style": str(style or "boss"),
+            "duration": dur,
+            "fade_in": fi,
+            "fade_out": fo,
+            "accent": accent_color,
+            "elapsed": 0.0,
+        }
+        if self.active is None:
+            self.active = entry
+        else:
+            self.queue.append(entry)
+
+    def update(self, dt, paused=False):
+        if paused:
+            return
+        if self.active is None:
+            if self.queue:
+                self.active = self.queue.pop(0)
+            return
+        self.active["elapsed"] += max(0.0, float(dt))
+        if self.active["elapsed"] >= self.active["duration"]:
+            self.active = self.queue.pop(0) if self.queue else None
+
+    def current_alpha(self):
+        if self.active is None:
+            return 0
+        e = self.active["elapsed"]
+        d = self.active["duration"]
+        fi = self.active["fade_in"]
+        fo = self.active["fade_out"]
+        if e < fi:
+            k = e / fi
+        elif e > d - fo:
+            k = (d - e) / fo
+        else:
+            k = 1.0
+        return max(0, min(255, int(round(255.0 * max(0.0, min(1.0, k))))))
+
+    def draw(self, screen):
+        if self.active is None:
+            return
+        alpha = self.current_alpha()
+        if alpha <= 2:
+            return
+
+        style = self.active["style"]
+        title = self.active["title"]
+        subtitle = self.active["subtitle"]
+        accent = self.active["accent"]
+        ratio = alpha / 255.0
+
+        if style == "demigod":
+            band_h = 112
+            by = HEIGHT // 2 - band_h // 2
+            band = pygame.Surface((WIDTH, band_h), pygame.SRCALPHA)
+            band.fill((8, 6, 10, max(0, min(255, int(round(204 * ratio))))))
+            gold_a = (200, 168, 107, alpha)
+            crim_a = (230, 46, 77, max(0, min(255, int(round(190 * ratio)))))
+            pygame.draw.line(band, gold_a, (140, 2), (WIDTH - 140, 2), 2)
+            pygame.draw.line(band, gold_a, (140, band_h - 3), (WIDTH - 140, band_h - 3), 2)
+            pygame.draw.line(band, crim_a, (220, 8), (WIDTH - 220, 8), 1)
+            pygame.draw.line(band, crim_a, (220, band_h - 9), (WIDTH - 220, band_h - 9), 1)
+            screen.blit(band, (0, by))
+
+            sh = self.font_demigod.render(title, False, (48, 30, 14))
+            fg = self.font_demigod.render(title, False, (228, 188, 104))
+            sh.set_alpha(alpha)
+            fg.set_alpha(alpha)
+            screen.blit(sh, sh.get_rect(center=(WIDTH // 2 + 3, HEIGHT // 2 + 3)))
+            screen.blit(fg, fg.get_rect(center=(WIDTH // 2, HEIGHT // 2)))
+            return
+
+        if style == "boss":
+            band_h = 104 if subtitle else 82
+            by = 108
+            border_col = accent if accent is not None else (255, 215, 90)
+            band = pygame.Surface((WIDTH, band_h), pygame.SRCALPHA)
+            band.fill((10, 13, 24, max(0, min(255, int(round(208 * ratio))))))
+            pygame.draw.line(band, (*border_col[:3], alpha), (180, 2), (WIDTH - 180, 2), 2)
+            pygame.draw.line(band, (*border_col[:3], alpha), (180, band_h - 3), (WIDTH - 180, band_h - 3), 2)
+            screen.blit(band, (0, by))
+
+            t_cy = by + (36 if subtitle else band_h // 2)
+            sh = self.font_boss.render(title, False, (18, 18, 28))
+            fg = self.font_boss.render(title, False, border_col)
+            sh.set_alpha(alpha)
+            fg.set_alpha(alpha)
+            screen.blit(sh, sh.get_rect(center=(WIDTH // 2 + 2, t_cy + 2)))
+            screen.blit(fg, fg.get_rect(center=(WIDTH // 2, t_cy)))
+            if subtitle:
+                sub_s = self.font_sub.render(subtitle, False, (215, 240, 255))
+                sub_s.set_alpha(alpha)
+                screen.blit(sub_s, sub_s.get_rect(center=(WIDTH // 2, by + 76)))
+            return
+
+        # Compact sleek pill ("charm" / "portal")
+        border_col = accent if accent is not None else (0, 216, 255)
+        txt_s = self.font_charm.render(title, False, (238, 250, 255))
+        bw = txt_s.get_width() + 32
+        bh = txt_s.get_height() + 16
+        bx = (WIDTH - bw) // 2
+        by = 98
+        pill = pygame.Surface((bw, bh), pygame.SRCALPHA)
+        pill.fill((10, 14, 28, max(0, min(255, int(round(224 * ratio))))))
+        pygame.draw.rect(pill, (*border_col[:3], alpha), (0, 0, bw, bh), 2, border_radius=4)
+        txt_s.set_alpha(alpha)
+        pill.blit(txt_s, (16, 8))
+        screen.blit(pill, (bx, by))

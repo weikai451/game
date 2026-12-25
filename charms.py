@@ -44,13 +44,43 @@ CHARM_DEFS = {
             "wave_damage_mult": 0.85,
         },
     },
+    "torch": {
+        "id": "torch",
+        "name": "TORCH",
+        "boss_source": "SEWER SHOP",
+        "unlock_hint": "BUY BEFORE SEWER ENTRANCE",
+        "effect_desc": "ILLUMINATES THE DARK SEWER",
+        "accent_color": (255, 158, 44),
+        "icon_key": "torch",
+        "params": {
+            "light_radius": 275,
+        },
+    },
+    "lords_exultation": {
+        "id": "lords_exultation",
+        "name": "LORD'S EXULTATION",
+        "boss_source": "MOHG",
+        "effect_desc": "ATTACKS INFLICT BLEED & BOOST DMG",
+        "accent_color": (230, 46, 77),
+        "icon_key": "lords_exultation",
+        "params": {
+            "bleed_per_hit": 25.0,
+            "bleed_threshold": 100.0,
+            "bleed_pct_hp": 0.08,
+            "bleed_min_damage": 15.0,
+            "bleed_max_damage": 35.0,
+            "exultation_duration": 4.5,
+            "exultation_damage_mult": 1.20,
+        },
+    },
 }
 
-CHARM_ORDER = ["blue_soul", "yamato_shard"]
+CHARM_ORDER = ["blue_soul", "yamato_shard", "torch", "lords_exultation"]
 
 BOSS_CHARM_REWARDS = {
     "sans": "blue_soul",
     "vergil": "yamato_shard",
+    "mohg": "lords_exultation",
 }
 
 # Reserved hook mapping for future Miniboss charm drops (None = coins + heal reward only)
@@ -59,33 +89,15 @@ MINIBOSS_CHARM_REWARDS = {}
 
 def on_miniboss_defeated(game, miniboss):
     """
-    Expansion hook invoked when a Sanctum Vestibule Miniboss is defeated.
-    Currently awards a small coin burst + mild +25% max HP recovery;
-    when a future Miniboss charm is finalized, register its ID in MINIBOSS_CHARM_REWARDS.
+    Expansion hook invoked when the Sanctum Vestibule Miniboss (Rift Enforcer) is defeated.
+    Currently serves as a clean drop hook for future Miniboss charms (barrier unlock is
+    handled by Main.py; register future charm IDs in MINIBOSS_CHARM_REWARDS).
     """
     if game is None or miniboss is None:
         return False
-    proto_id = str(getattr(miniboss, "prototype_id", "") or "").lower()
-    charm_id = MINIBOSS_CHARM_REWARDS.get(proto_id)
+    charm_id = MINIBOSS_CHARM_REWARDS.get("rift_enforcer")
     if charm_id and charm_id in CHARM_DEFS:
         return game.spawn_charm_drop(charm_id, (miniboss.pos_x, miniboss.pos_y)) is not None
-
-    # Default prototype reward: modest coin burst + 25% HP restore spark
-    from pickups import spawn_coin_burst
-    from VFX import HealVFX
-
-    spawn_coin_burst(
-        miniboss.pos_x,
-        miniboss.pos_y - 6,
-        game.game_map,
-        game.coins_group,
-        count=12,
-    )
-    if getattr(game, "player", None) is not None and game.player.alive():
-        heal_amt = max(1, int(round(game.player.max_hp * 0.25)))
-        game.player.player_hp = min(game.player.max_hp, game.player.player_hp + heal_amt)
-        if getattr(game, "vfx_group", None) is not None:
-            game.vfx_group.add(HealVFX(game.player.pos_x, game.player.pos_y, duration=0.80))
     return False
 
 
@@ -122,7 +134,17 @@ def get_attack_damage_mult(player):
         cdef = CHARM_DEFS.get(cid)
         if cdef:
             mult *= float(cdef.get("params", {}).get("damage_mult", 1.0))
+    # Lord's Exultation temporary +20% crimson damage buff after proccing Bleed on an enemy
+    if getattr(player, "exultation_timer", 0.0) > 0.0 and has_charm(player, "lords_exultation"):
+        e_mult = float(CHARM_DEFS["lords_exultation"]["params"].get("exultation_damage_mult", 1.20))
+        mult *= e_mult
     return mult
+
+
+def get_exultation_params(player):
+    if not has_charm(player, "lords_exultation"):
+        return None
+    return CHARM_DEFS["lords_exultation"]["params"]
 
 
 def get_karma_params(player):
@@ -202,6 +224,70 @@ def draw_charm_icon(surface, charm_id, rect, locked=False, elapsed=0.0):
         pygame.draw.polygon(surface, glow_col, outer_pts)
         pygame.draw.polygon(surface, (110, 235, 255), outer_pts, 2)
         pygame.draw.polygon(surface, (235, 248, 255), inner_pts)
+        return
+
+    if charm_id == "torch":
+        # Crisp pixel Torch icon: wooden handle + dark iron sconce + animated warm orange-gold flame
+        flicker = int(round(math.sin(elapsed * 11.0)))
+        # Wooden handle
+        pygame.draw.rect(surface, (118, 72, 34), (cx - s, cy + s, s * 2, s * 5))
+        pygame.draw.rect(surface, (74, 44, 20), (cx - s, cy + s, s * 2, s * 5), 1)
+        # Iron cup / sconce
+        pygame.draw.rect(surface, (78, 84, 102), (cx - s * 2, cy, s * 4, s * 2))
+        pygame.draw.rect(surface, (175, 184, 205), (cx - s * 2, cy, s * 4, max(1, s // 2)))
+        # Outer orange flame
+        outer_f = [
+            (cx, cy - s * 5 + flicker),
+            (cx + s * 3, cy - s),
+            (cx + s * 2, cy),
+            (cx - s * 2, cy),
+            (cx - s * 3, cy - s),
+        ]
+        # Inner bright gold-white core
+        inner_f = [
+            (cx, cy - s * 3 + flicker),
+            (cx + s, cy - s // 2),
+            (cx - s, cy - s // 2),
+        ]
+        pygame.draw.polygon(surface, (255, 128, 32), outer_f)
+        pygame.draw.polygon(surface, (255, 214, 78), outer_f, 1)
+        pygame.draw.polygon(surface, (255, 248, 200), inner_f)
+        return
+
+    if charm_id == "lords_exultation":
+        # Crimson Blood Sigil Medallion: dark-gold double-horned crest + glowing ruby blood core
+        gold = (204, 166, 98)
+        crimson = (int(230 * pulse), int(42 * pulse), int(72 * pulse))
+        # Outer dark-gold medallion diamond
+        outer = [
+            (cx, cy - s * 4),
+            (cx + s * 4, cy),
+            (cx, cy + s * 5),
+            (cx - s * 4, cy),
+        ]
+        pygame.draw.polygon(surface, (42, 12, 20), outer)
+        pygame.draw.polygon(surface, gold, outer, 2)
+        # Curved twin omen horn crest atop the medallion
+        pygame.draw.lines(
+            surface, gold, False,
+            [(cx - s * 2, cy - s * 2), (cx - s * 4, cy - s * 5), (cx - s, cy - s * 4)],
+            max(2, s // 2),
+        )
+        pygame.draw.lines(
+            surface, gold, False,
+            [(cx + s * 2, cy - s * 2), (cx + s * 4, cy - s * 5), (cx + s, cy - s * 4)],
+            max(2, s // 2),
+        )
+        # Inner crimson blood drop gem + bright glint
+        drop = [
+            (cx, cy - s * 2),
+            (cx + s * 2, cy + s),
+            (cx, cy + s * 3),
+            (cx - s * 2, cy + s),
+        ]
+        pygame.draw.polygon(surface, crimson, drop)
+        pygame.draw.polygon(surface, (255, 130, 145), drop, 1)
+        pygame.draw.rect(surface, (255, 235, 235), (cx - s // 2, cy, max(2, s // 2), max(2, s // 2)))
         return
 
     # Generic fallback diamond icon for future Boss charms
@@ -292,6 +378,10 @@ class CharmSlashWaveVFX(pygame.sprite.Sprite):
         self.hitbox.rect.center = (int(round(self.pos_x)), int(round(self.pos_y)))
         self.hitbox.vfx_owner = self
         active_hitboxes.append(self.hitbox)
+
+    @property
+    def anchor_point(self):
+        return (int(round(self.pos_x)), int(round(self.pos_y)))
 
     def destroy(self):
         self.alive_flag = False

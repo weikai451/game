@@ -515,6 +515,82 @@ class GuidedTutorialManager:
         # Bind ParryTurret as game.boss so Perfect Parry / Block resolution works natively
         self.game.boss = self.turret
 
+    def export_state(self):
+        """Serialize all 7-zone tutorial switches, mechanisms, gates & enemy kills for JSON save."""
+        return {
+            "crystal_activated": bool(self.crystal.activated or self.gate1_open),
+            "dummy_broken": bool(not self.dummy.alive() or self.gate2_open),
+            "turret_cleared": bool(not self.turret.alive() or self.gate3_open),
+            "spikes_triggered": bool(self.test_spikes.triggered or self.gate4_open),
+            "flask_practiced": bool(self.flask_practiced or self.gate4_open),
+            "slimer_0_dead": bool(not self.slimer_1.alive() or self.gate5_open),
+            "slimer_1_dead": bool(not self.slimer_2.alive() or self.gate5_open),
+            "gate1_open": bool(self.gate1_open),
+            "gate2_open": bool(self.gate2_open),
+            "gate3_open": bool(self.gate3_open),
+            "gate4_open": bool(self.gate4_open),
+            "gate5_open": bool(self.gate5_open),
+            "tutorial_completed": bool(getattr(self.game, "tutorial_completed", False)),
+        }
+
+    def apply_state(self, state):
+        """Restore saved tutorial zone progress (idempotent & safe with partial/legacy dicts)."""
+        if not isinstance(state, dict) or not state:
+            return
+        tut_completed = bool(state.get("tutorial_completed", False))
+        saved_cleared = getattr(self.game, "saved_cleared_enemies", {}).get("tutorial.tmx", set())
+
+        def _remove_gate(rect):
+            if rect in self.game.game_map.collisions:
+                self.game.game_map.collisions.remove(rect)
+
+        if tut_completed or state.get("crystal_activated") or state.get("gate1_open"):
+            self.crystal.activated = True
+            self.gate1_open = True
+            _remove_gate(self.gate1_rect)
+
+        if tut_completed or state.get("dummy_broken") or state.get("gate2_open"):
+            self.dummy.boss_health = 0
+            self.dummy.kill()
+            self.gate2_open = True
+            _remove_gate(self.gate2_rect)
+
+        if tut_completed or state.get("turret_cleared") or state.get("gate3_open"):
+            self.turret.parry_count = self.turret.parries_required
+            self.turret.shield_active = False
+            self.turret.boss_health = 0
+            self.turret.clear_owned_attacks()
+            self.turret.kill()
+            self.gate3_open = True
+            _remove_gate(self.gate3_rect)
+            if self.game.boss is self.turret:
+                self.game.boss = None
+
+        if tut_completed or state.get("spikes_triggered") or state.get("gate4_open"):
+            self.test_spikes.triggered = True
+            self.test_spikes.retract_ratio = 1.0
+        if tut_completed or state.get("flask_practiced") or state.get("gate4_open"):
+            self.flask_practiced = True
+        if tut_completed or state.get("gate4_open") or (self.test_spikes.triggered and self.flask_practiced):
+            self.gate4_open = True
+            _remove_gate(self.gate4_rect)
+
+        s0_dead = tut_completed or state.get("slimer_0_dead") or state.get("gate5_open") or ("tutorial.tmx:slimer_0" in saved_cleared)
+        s1_dead = tut_completed or state.get("slimer_1_dead") or state.get("gate5_open") or ("tutorial.tmx:slimer_1" in saved_cleared)
+        if s0_dead:
+            self.slimer_1.hp = 0
+            self.slimer_1.is_dead = True
+            self.slimer_1._clear_contact_hitbox()
+            self.slimer_1.kill()
+        if s1_dead:
+            self.slimer_2.hp = 0
+            self.slimer_2.is_dead = True
+            self.slimer_2._clear_contact_hitbox()
+            self.slimer_2.kill()
+        if tut_completed or state.get("gate5_open") or (s0_dead and s1_dead):
+            self.gate5_open = True
+            _remove_gate(self.gate5_rect)
+
     def _open_gate(self, gate_rect, status_msg):
         if gate_rect in self.game.game_map.collisions:
             self.game.game_map.collisions.remove(gate_rect)

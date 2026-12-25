@@ -228,7 +228,8 @@ class InventoryUI:
             screen.blit(desc_surf, (info_box.x + 16, info_box.y + 44))
         else:
             lock_surf = self.name_font.render("LOCKED", False, self.dim)
-            hint_surf = self.small_font.render(f"DEFEAT {cdef.get('boss_source', 'BOSS')}", False, (125, 132, 156))
+            hint_str = cdef.get("unlock_hint") or f"DEFEAT {cdef.get('boss_source', 'BOSS')}"
+            hint_surf = self.small_font.render(hint_str, False, (125, 132, 156))
             screen.blit(lock_surf, lock_surf.get_rect(center=(info_box.centerx, info_box.y + 26)))
             screen.blit(hint_surf, hint_surf.get_rect(center=(info_box.centerx, info_box.y + 54)))
 

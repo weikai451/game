@@ -5,7 +5,6 @@ from audio_manager import get_audio
 # =====================================================================
 # 商店設定（價錢 / 上限 / 數值 / 音效）：要平衡遊戲時改這裡就好
 # =====================================================================
-FLASK_REFILL_PRICE = 10     # 血瓶補充：回滿 flasks
 MAX_FLASK_PRICE = 25        # 血瓶上限 +1（max_flasks += 1、flasks += 1）
 MAX_FLASK_LIMIT = 2         #   最多買幾次
 MAX_HP_PRICE = 35           # 最大血量 +MAX_HP_BONUS 並補滿
@@ -20,8 +19,8 @@ SFX_MOVE = "prompt_pop"
 MESSAGE_DURATION = 1.6      # 紅字 / 綠字提示顯示秒數
 
 # 商品清單：id 也是 Game.shop_purchases 的 key；limit=None 代表不限次數
+# (Flask Refill 已移除，改由下水道入口前的火把架購買 TORCH 護符，Checkpoint 仍提供免費回滿血瓶)
 ITEMS = [
-    {"id": "flask_refill", "name": "Flask Refill", "price": FLASK_REFILL_PRICE, "limit": None},
     {"id": "max_flask", "name": "Flask Capacity +1", "price": MAX_FLASK_PRICE, "limit": MAX_FLASK_LIMIT},
     {"id": "max_hp", "name": f"Max HP +{MAX_HP_BONUS}", "price": MAX_HP_PRICE, "limit": MAX_HP_LIMIT},
 ]
@@ -29,9 +28,7 @@ ITEMS = [
 
 def apply_item_effect(player, item_id):
     """Apply one purchased item's effect to the player."""
-    if item_id == "flask_refill":
-        player.flasks = player.max_flasks
-    elif item_id == "max_flask":
+    if item_id == "max_flask":
         player.max_flasks += 1
         player.flasks = min(player.max_flasks, player.flasks + 1)
     elif item_id == "max_hp":
@@ -134,10 +131,6 @@ class Shop:
             self._show("SOLD OUT", ok=False)
             audio.play_sfx(SFX_BUY_FAIL)
             return False
-        if item["id"] == "flask_refill" and self.player.flasks >= self.player.max_flasks:
-            self._show("FLASKS ALREADY FULL", ok=False)
-            audio.play_sfx(SFX_BUY_FAIL)
-            return False
         if getattr(self.player, "coins", 0) < item["price"]:
             self._show("NOT ENOUGH COINS", ok=False)
             audio.play_sfx(SFX_BUY_FAIL)
@@ -208,8 +201,6 @@ class Shop:
     # ------------------------------------------------------------------
     def _item_desc(self, item):
         p = self.player
-        if item["id"] == "flask_refill":
-            return f"Refill flasks ({p.flasks}/{p.max_flasks})"
         if item["id"] == "max_flask":
             if self.is_sold_out(item):
                 return "Max flask capacity reached"

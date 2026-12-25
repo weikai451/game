@@ -72,6 +72,14 @@ class Player(pygame.sprite.Sprite):
         self._prev_anim_state = "idle"
         self.sans_kr_tick_timer = 0.0  # Continuous 1-DMG KR tick interval (0.024s base) for Sans attacks
         self.kr_flash_timer = 0.0      # Purple Karma (KR) visual flash on Sans hit
+        self.acid_tick_timer = 0.0     # Independent Sewer Acid Pit DoT interval (0.50s)
+        self.acid_flash_timer = 0.0    # Brief toxic-green flash when acid DoT ticks
+        self.in_acid = False           # Gentle horizontal wading damping (never reduces jump height!)
+        self.bloodloss = 0.0           # Mohg Bloodloss gauge (0..100; bursts at 100 then resets)
+        self.bloodloss_decay_delay = 0.0
+        self.bloodloss_proc_flash = 0.0
+        self.bloodflame_tick_timer = 0.0
+        self.exultation_timer = 0.0    # LORD'S EXULTATION +20% crimson damage buff timer
         self.difficulty_id = "hell"
 
         # Q-Key Short-Range Horizontal Dash (0.16s zero-gravity burst + dodge i-frames)
@@ -319,10 +327,43 @@ class Player(pygame.sprite.Sprite):
         self.is_down_slashing = False
         self.is_drinking = False
         self.drink_timer = 0.0
+        self.acid_tick_timer = 0.0
+        self.acid_flash_timer = 0.0
+        self.in_acid = False
+        self.bloodloss = 0.0
+        self.bloodloss_decay_delay = 0.0
+        self.bloodloss_proc_flash = 0.0
+        self.bloodflame_tick_timer = 0.0
+        self.exultation_timer = 0.0
         self.air_stay_timer = 0.0
         self.pogo_bounce_count = 0
         self._clear_attack_hitbox()
         self.sync_boxes()
+
+    def add_bloodloss(self, amount, difficulty_id=None):
+        """
+        Accumulate Mohg Bloodloss gauge (0..100).
+        - Completely ignored while DEBUG [G] Fly is active.
+        - Reaching 100% triggers a Blood Loss burst (scaled via difficulty.py) and resets gauge.
+        Returns (procced: bool, burst_damage: int).
+        """
+        if self.is_flying or amount <= 0.0:
+            return False, 0
+        self.bloodloss = min(100.0, self.bloodloss + float(amount))
+        self.bloodloss_decay_delay = 1.60
+        if self.bloodloss >= 100.0:
+            self.bloodloss = 0.0
+            self.bloodloss_proc_flash = 0.45
+            from difficulty import scale_damage
+            diff = difficulty_id if difficulty_id is not None else self.difficulty_id
+            burst_dmg = scale_damage(22, diff)
+            if not self.god_mode:
+                self.player_hp = max(0, self.player_hp - burst_dmg)
+            from audio_manager import get_audio
+            get_audio().play_sfx("jce_shatter")
+            get_audio().play_sfx("player_hurt")
+            return True, int(burst_dmg)
+        return False, 0
 
     def full_heal(self):
         self.player_hp = self.max_hp
@@ -341,8 +382,10 @@ class Player(pygame.sprite.Sprite):
         self.drink_timer = 0.0
         self.drink_healed = False
         self.drink_aura_timer = 0.0
+        self.velocity_x = 0.0
         self.velocity_y = 0.0
         self.knockback_vel_x = 0.0
+        self.holding_move_key = False
         self.on_ground = True
         self.on_one_way_platform = False
         self.drop_through_timer = 0.0
@@ -351,16 +394,35 @@ class Player(pygame.sprite.Sprite):
         self.is_down_slashing = False
         self.is_blocking = False
         self.is_teleporting = False
+        self.is_dashing = False
+        self.dash_timer = 0.0
+        self.dash_cooldown = 0.0
+        self.dash_iframe_timer = 0.0
+        self.air_dash_available = True
+        self._dash_afterimage_timer = 0.0
+        self.dash_dir = self.facing_dir
         self.parry_timer = 0.0
         self.parry_cooldown = 0.0
+        self.parry_cancel_timer = 0.0
         self.parry_damage_buff = False
         self.parry_buff_timer = 0.0
         self.damage_multiplier = 1.0
         self.active_attack_multiplier = 1.0
         self.neon_aura_timer = 0.0
         self.invincible_timer = 0.50
+        self.sans_kr_tick_timer = 0.0
+        self.kr_flash_timer = 0.0
+        self.acid_tick_timer = 0.0
+        self.acid_flash_timer = 0.0
+        self.in_acid = False
+        self.bloodloss = 0.0
+        self.bloodloss_decay_delay = 0.0
+        self.bloodloss_proc_flash = 0.0
+        self.bloodflame_tick_timer = 0.0
+        self.exultation_timer = 0.0
         self.air_stay_timer = 0.0
         self.pogo_bounce_count = 0
+        self.afterimage_spawn_timer = 0.0
         self.afterimages.clear()
         self.buff_particles.clear()
         self._clear_attack_hitbox()
@@ -543,7 +605,7 @@ class Player(pygame.sprite.Sprite):
         elif keys[pygame.K_d] or keys[pygame.K_RIGHT]:
             self.dash_dir = 1
         else:
-            self.dash_dir = self.facing_dir
+            self.dash_dir = -1 if self.facing_dir < 0 else 1
 
         self.flip = self.dash_dir < 0
         self.is_blocking = False
@@ -565,7 +627,11 @@ class Player(pygame.sprite.Sprite):
             self.air_dash_available = False
 
         # Spawn initial cyan-white dash afterimage & play crisp wind whoosh SFX
-        if self.image is not None:
+        if (
+            self.image is not None
+            and self.image.get_width() > 0
+            and self.image.get_height() > 0
+        ):
             ghost = self.image.copy()
             ghost.fill((80, 235, 255), special_flags=pygame.BLEND_RGB_ADD)
             self.afterimages.append((ghost, self.rect.copy(), 195.0))
@@ -1006,8 +1072,11 @@ class Player(pygame.sprite.Sprite):
             screen.blit(halo_surf, halo_surf.get_rect(center=(sx, sy)))
 
         for surf, rect, alpha in self.afterimages:
+            a_b = max(0, min(255, int(alpha)))
+            if a_b <= 8:
+                continue
             ghost = surf.copy()
-            ghost.set_alpha(int(alpha))
+            ghost.set_alpha(a_b)
             screen.blit(ghost, rect.move(-camera_x, -camera_y))
 
         for px, py, pr, col, alpha in self.buff_particles:
@@ -1044,6 +1113,16 @@ class Player(pygame.sprite.Sprite):
             self.status_timer = max(0.0, self.status_timer - raw_dt)
         if self.neon_aura_timer > 0.0:
             self.neon_aura_timer = max(0.0, self.neon_aura_timer - raw_dt)
+        if self.exultation_timer > 0.0:
+            self.exultation_timer = max(0.0, self.exultation_timer - raw_dt)
+        if self.bloodloss_proc_flash > 0.0:
+            self.bloodloss_proc_flash = max(0.0, self.bloodloss_proc_flash - raw_dt)
+        if self.bloodflame_tick_timer > 0.0:
+            self.bloodflame_tick_timer = max(0.0, self.bloodflame_tick_timer - raw_dt)
+        if self.bloodloss_decay_delay > 0.0:
+            self.bloodloss_decay_delay = max(0.0, self.bloodloss_decay_delay - raw_dt)
+        elif self.bloodloss > 0.0:
+            self.bloodloss = max(0.0, self.bloodloss - 12.0 * raw_dt)
         if self.air_stay_timer > 0.0:
             self.air_stay_timer = max(0.0, self.air_stay_timer - raw_dt)
         if self.drop_through_timer > 0.0:
@@ -1058,6 +1137,10 @@ class Player(pygame.sprite.Sprite):
             self.sans_kr_tick_timer = max(0.0, self.sans_kr_tick_timer - raw_dt)
         if self.kr_flash_timer > 0.0:
             self.kr_flash_timer = max(0.0, self.kr_flash_timer - raw_dt)
+        if self.acid_tick_timer > 0.0:
+            self.acid_tick_timer = max(0.0, self.acid_tick_timer - raw_dt)
+        if self.acid_flash_timer > 0.0:
+            self.acid_flash_timer = max(0.0, self.acid_flash_timer - raw_dt)
         if self.drink_aura_timer > 0.0:
             self.drink_aura_timer = max(0.0, self.drink_aura_timer - raw_dt)
 
@@ -1138,7 +1221,8 @@ class Player(pygame.sprite.Sprite):
 
         # 3. Horizontal movement, Q-Key Dash & gravity
         is_moving = False
-        move_speed = self.player_speed * (0.45 if self.is_blocking else 1.0)
+        acid_mult = 0.82 if (self.in_acid and not self.is_flying) else 1.0
+        move_speed = self.player_speed * (0.45 if self.is_blocking else 1.0) * acid_mult
         move_dir_x = 0.0
 
         if self.is_drinking:
@@ -1351,6 +1435,15 @@ class Player(pygame.sprite.Sprite):
         elif self.kr_flash_timer > 0.0:
             self.image = self.image.copy()
             self.image.fill((195, 45, 235), special_flags=pygame.BLEND_RGB_ADD)
+        elif self.acid_flash_timer > 0.0:
+            self.image = self.image.copy()
+            self.image.fill((75, 225, 55), special_flags=pygame.BLEND_RGB_ADD)
+        elif self.bloodloss_proc_flash > 0.0:
+            self.image = self.image.copy()
+            self.image.fill((220, 28, 48), special_flags=pygame.BLEND_RGB_ADD)
+        elif self.exultation_timer > 0.0 and self.has_charm("lords_exultation"):
+            self.image = self.image.copy()
+            self.image.fill((72, 12, 22), special_flags=pygame.BLEND_RGB_ADD)
         elif self.invincible_timer > 0.0:
             if int(self.invincible_timer * 20) % 2 == 0:
                 self.image = self.image.copy()
@@ -1376,6 +1469,12 @@ class Player(pygame.sprite.Sprite):
                 py = self.pos_y - random.uniform(4, 46)
                 col = random.choice([(45, 225, 255), (255, 205, 50)])
                 self.buff_particles.append([px, py, random.randint(2, 3), col, 175.0])
+        if self.exultation_timer > 0.0 and self.has_charm("lords_exultation") and len(self.buff_particles) < 40:
+            if random.random() < 0.35:
+                px = self.pos_x + random.uniform(-16, 16)
+                py = self.pos_y - random.uniform(4, 48)
+                col = random.choice([(230, 42, 68), (180, 18, 38), (255, 125, 130)])
+                self.buff_particles.append([px, py, random.randint(2, 3), col, 170.0])
 
         updated_particles = []
         for p in self.buff_particles:

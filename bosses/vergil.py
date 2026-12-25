@@ -45,6 +45,7 @@ class Vergil(BaseBoss):
         ground_y=GROUND_Y,
         game_map=None,
         difficulty_id=DEFAULT_DIFFICULTY,
+        arena_bounds=None,
     ):
         self.difficulty_id = normalize_difficulty(difficulty_id)
         dcfg = get_difficulty_config(self.difficulty_id)
@@ -52,6 +53,14 @@ class Vergil(BaseBoss):
         self.proj_speed_mult = float(dcfg["boss_speed_mult"])
         self.diff_cooldown_mult = float(dcfg["cooldown_mult"])
         scaled_max_hp = scale_hp(200, self.difficulty_id)
+
+        # Optional room bounds (left_x, right_x, ceiling_y, floor_y) for 4F Throne Room!
+        self.arena_bounds = tuple(float(v) for v in arena_bounds) if arena_bounds is not None else None
+        self.arena_left_x = self.arena_bounds[0] if self.arena_bounds else None
+        self.arena_right_x = self.arena_bounds[1] if self.arena_bounds else None
+        self.arena_ceiling_y = self.arena_bounds[2] if self.arena_bounds else None
+        self.arena_floor_y = self.arena_bounds[3] if self.arena_bounds else None
+        self.waiting_for_dialogue = False
 
         super().__init__(
             target_player=target_player,
@@ -106,17 +115,17 @@ class Vergil(BaseBoss):
             "Attack1": 0.16,
         }
         self.sprite_offsets = {
-            "idle": (9.5, 0.0),
-            "Run": (14.0, 9.0),
-            "Dash": (10.0, 1.0),
-            "Attack1": (1.0, 0.0),
+            "idle": (0.0, 0.0),
+            "Run": (0.0, 0.0),
+            "Dash": (0.0, 0.0),
+            "Attack1": (0.0, 0.0),
         }
 
-        self.animator.load_animation("idle", "asset/Vergil/vergil_idle.png", 4, 0.11)
-        self.animator.load_animation("Run", "asset/Vergil/vergil_run.png", 6, 0.12)
-        self.animator.load_animation("Dash", "asset/Vergil/vergil_dash.png", 5, 0.58)
+        self.animator.load_animation("idle", "asset/Vergil/vergil_idle.png", 4, 1.0)
+        self.animator.load_animation("Run", "asset/Vergil/vergil_run.png", 6, 1.0)
+        self.animator.load_animation("Dash", "asset/Vergil/vergil_dash.png", 5, 1.0)
         self.animator.load_animation(
-            "Attack1", "asset/Vergil/vergil_attack1.png", 4, 0.12
+            "Attack1", "asset/Vergil/vergil_attack1.png", 4, 1.0
         )
 
         self.animator.play("idle")
@@ -148,6 +157,46 @@ class Vergil(BaseBoss):
 
     def _cd(self, base_cd):
         return float(base_cd) * self.diff_cooldown_mult
+
+    def _bounds_x(self, map_width, margin=40.0):
+        lo = (self.arena_left_x + margin) if self.arena_left_x is not None else margin
+        hi = (self.arena_right_x - margin) if self.arena_right_x is not None else float(map_width - margin)
+        if hi < lo:
+            mid = (lo + hi) * 0.5
+            return mid, mid
+        return lo, hi
+
+    def _clamp_x(self, x, map_width, margin=40.0):
+        lo, hi = self._bounds_x(map_width, margin=margin)
+        return max(lo, min(hi, float(x)))
+
+    def _clamp_y(self, y, top_pad=48.0, bottom_pad=40.0):
+        val = float(y)
+        if self.arena_ceiling_y is not None:
+            val = max(self.arena_ceiling_y + top_pad, val)
+        if self.arena_floor_y is not None:
+            val = min(self.arena_floor_y - bottom_pad, val)
+        return val
+
+    def start_throne_wait(self):
+        """Stand calmly atop the 4F Throne Dais facing the entrance until player steps inside."""
+        self.waiting_for_dialogue = True
+        self.invincible = True
+        self.clear_owned_attacks()
+        self.state = BossState.IDLE
+        self.attack_phase = AttackPhase.NONE
+        self.intro_progress = 0.0
+        self.title_card_active = False
+        self.title_card_timer = 0.0
+        self.flip = False  # Face right toward the 4F Throne Room entrance (x=1056)
+        self.animator.play("idle", force_reset=True)
+        self.sync_boxes()
+
+    def begin_intro_cutscene(self):
+        """Transition from waiting atop the throne into the full Vergil Intro + Title Card."""
+        self.waiting_for_dialogue = False
+        self.invincible = False
+        self.change_state(BossState.INTRO)
 
     def change_state(self, new_state, cooldown_duration=0.55):
         self._clear_melee_hitbox()
@@ -494,7 +543,7 @@ class Vergil(BaseBoss):
                 self.register_vfx(dash_vfx, vfx_group)
 
             self.pos_x += self.dash_dir * dash_speed * dt
-            self.pos_x = max(40.0, min(float(map_width - 40), self.pos_x))
+            self.pos_x = self._clamp_x(self.pos_x, map_width, margin=36.0)
 
         elif self.state_timer < recovery_end:
             if self.attack_phase != AttackPhase.RECOVERY:
@@ -588,7 +637,7 @@ class Vergil(BaseBoss):
             self.attack_phase = AttackPhase.WINDUP
             self.face_target()
             self.pos_x += self.facing_dir * 260.0 * dt
-            self.pos_x = max(60.0, min(float(map_width - 60), self.pos_x))
+            self.pos_x = self._clamp_x(self.pos_x, map_width, margin=44.0)
             self.animator.play("Attack1")
             self.animator.current_frames = 0.0
 
@@ -693,6 +742,8 @@ class Vergil(BaseBoss):
                     if (self.target and self.target.alive())
                     else self.pos_y - 45.0
                 )
+                tx = self._clamp_x(tx, 6400, margin=48.0)
+                ty = self._clamp_y(ty, top_pad=48.0, bottom_pad=40.0)
                 vfx = SingleJudgementCutVFX(
                     x=tx,
                     y=ty,
@@ -746,6 +797,8 @@ class Vergil(BaseBoss):
                     (tx + f_dir * 40.0, ty - 175.0),
                 ]
                 for i, (sx, sy) in enumerate(spawns):
+                    sx = self._clamp_x(sx, 6400, margin=32.0)
+                    sy = self._clamp_y(sy, top_pad=32.0, bottom_pad=42.0)
                     sword = SummonedSwordVFX(
                         x=sx,
                         y=sy,
@@ -785,7 +838,7 @@ class Vergil(BaseBoss):
 
                 px = self.target.pos_x if (self.target and self.target.alive()) else self.pos_x
                 side = -1 if (self._trick_slashes_left % 2 == 0) else 1
-                nx = max(90.0, min(float(map_width - 90), px + side * 86.0))
+                nx = self._clamp_x(px + side * 86.0, map_width, margin=56.0)
                 self.pos_x = nx
                 self.velocity_y = 0.0
                 self.face_target()
@@ -885,12 +938,15 @@ class Vergil(BaseBoss):
 
         if self.combo_step == 0:
             self.combo_step = 1
-            # Teleport to arena center for dramatic full-stage Dimensional Sphere
-            center_x = max(240.0, min(float(map_width - 240), float(map_width) * 0.5))
-            self.pos_x = center_x
+            # Teleport to dynamic arena center (4F Throne Room center instead of 6400px world center!)
+            if self.arena_left_x is not None and self.arena_right_x is not None:
+                center_x = (self.arena_left_x + self.arena_right_x) * 0.5
+            else:
+                center_x = max(240.0, min(float(map_width - 240), float(map_width) * 0.5))
+            self.pos_x = self._clamp_x(center_x, map_width, margin=96.0)
             self.velocity_y = 0.0
             self.face_target()
-            self.jce_center = (self.pos_x, self.pos_y - 80.0)
+            self.jce_center = (self.pos_x, self._clamp_y(self.pos_y - 80.0, top_pad=96.0, bottom_pad=64.0))
             self.pending_screen_shake = max(self.pending_screen_shake, 0.18)
             get_audio().play_sfx("vergil_teleport")
 
@@ -990,7 +1046,7 @@ class Vergil(BaseBoss):
                 self._spawn_afterimage(color=(65, 195, 255), alpha=150.0)
         elif t < 1.95:
             self.face_target()
-            self._death_rift_x = max(110.0, min(float(map_width - 110), self.pos_x + self._death_exit_dir * 78.0))
+            self._death_rift_x = self._clamp_x(self.pos_x + self._death_exit_dir * 78.0, map_width, margin=64.0)
         elif t < 2.75:
             self.face_target()
             if self.combo_step == 0 and t >= 2.15:
@@ -1034,7 +1090,7 @@ class Vergil(BaseBoss):
             self.image = pygame.transform.flip(self.image, True, False).convert_alpha()
         if self._death_alpha < 254.0:
             self.image = self.image.copy()
-            self.image.set_alpha(int(self._death_alpha))
+            self.image.set_alpha(max(0, min(255, int(self._death_alpha))))
         self.sync_boxes()
         # One-knee kneel offset (0.55..1.95s) smoothly rising back up (1.95..2.20s)
         if 0.55 <= t < 1.95:
@@ -1045,10 +1101,11 @@ class Vergil(BaseBoss):
     def draw_extras(self, surface, camera_x=0, camera_y=0):
         """Render Dark Slayer afterimages, trick ripples, Phase 2 spiral guard blades, Phase 3 Sin Devil Trigger aura & DYING visuals."""
         # 1. Decaying Dark Slayer cyan/violet afterimages
-        for ghost, rect, alpha in self.afterimages:
-            if alpha > 8:
+        for ghost, rect, alpha in self.afterimages[-14:]:
+            a_b = max(0, min(255, int(alpha)))
+            if a_b > 8:
                 img = ghost.copy()
-                img.set_alpha(int(alpha))
+                img.set_alpha(a_b)
                 surface.blit(img, rect.move(-camera_x, -camera_y))
 
         # 2. Expanding spatial trick ripple rings
@@ -1158,6 +1215,8 @@ class Vergil(BaseBoss):
                 (tx + f_dir * 35.0, ty - 168.0),
             ]
             for i, (sx, sy) in enumerate(spawns):
+                sx = self._clamp_x(sx, map_width, margin=32.0)
+                sy = self._clamp_y(sy, top_pad=32.0, bottom_pad=42.0)
                 sword = SummonedSwordVFX(
                     x=sx,
                     y=sy,
@@ -1173,6 +1232,8 @@ class Vergil(BaseBoss):
 
         elif skill_id == "single_jc":
             get_audio().play_sfx("sheathe")
+            tx = self._clamp_x(tx, map_width, margin=48.0)
+            ty = self._clamp_y(ty, top_pad=48.0, bottom_pad=40.0)
             vfx = SingleJudgementCutVFX(
                 x=tx,
                 y=ty,
@@ -1204,6 +1265,18 @@ class Vergil(BaseBoss):
 
         if self.state == BossState.DYING:
             self._update_dying(dt, vfx_group, map_width)
+            return
+
+        if self.waiting_for_dialogue:
+            old_x = self.pos_x
+            self.apply_physics_and_collisions(dt, old_x, map_width)
+            self.pos_x = self._clamp_x(self.pos_x, map_width, margin=28.0)
+            self.image = self.animator.update_get_image(
+                self.animation_speed["idle"], dt_scale=dt * 60.0
+            )
+            if self.flip:
+                self.image = pygame.transform.flip(self.image, True, False).convert_alpha()
+            self.sync_boxes()
             return
 
         self.tick_secondary_skill(dt, active_hitboxes, vfx_group, map_width)
@@ -1300,7 +1373,7 @@ class Vergil(BaseBoss):
             self.face_target()
             move_dir = -1 if self.pos_x > player_x else 1
             self.pos_x += move_dir * self.boss_speed * dt
-            self.pos_x = max(40.0, min(float(map_width - 40), self.pos_x))
+            self.pos_x = self._clamp_x(self.pos_x, map_width, margin=32.0)
             self.update_vertical_chase_ai(distance, move_dir)
             self.decide_next_action(distance)
 
@@ -1327,6 +1400,12 @@ class Vergil(BaseBoss):
 
         # Unconditional gravity, map collisions, One-Way Platforms & obstacle vaulting
         self.apply_physics_and_collisions(dt, old_pos_x, map_width)
+        if self.arena_left_x is not None and self.arena_right_x is not None:
+            self.pos_x = self._clamp_x(self.pos_x, map_width, margin=28.0)
+        if self.arena_ceiling_y is not None and self.pos_y < self.arena_ceiling_y + 106.0:
+            self.pos_y = self.arena_ceiling_y + 106.0
+            if self.velocity_y < 0.0:
+                self.velocity_y = 0.0
 
         # Animation frame update
         anim_state = self.animator.current_state or "idle"

@@ -17,11 +17,11 @@
     <property name="one_way" type="bool" value="true"/>
    </properties>
   </object>
-  <!-- Exit Portal to Judgement Hall / Main World (unlocked after Miniboss defeat) -->
+  <!-- Exit Portal to Judgement Hall / Main World 1F (unlocked after Rift Enforcer defeat) -->
   <object id="7" name="Judgement Hall Gate" x="2080" y="528" width="80" height="112">
    <properties>
     <property name="spawn_x" type="int" value="100"/>
-    <property name="spawn_y" type="int" value="1887"/>
+    <property name="spawn_y" type="int" value="2367"/>
     <property name="target" value="main_world.tmx"/>
    </properties>
   </object>

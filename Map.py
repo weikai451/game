@@ -8,6 +8,55 @@ from collision import CollisionSystem
 _MAP_TILE_CACHE = {}
 
 
+class Lift:
+    """
+    Vertical moving one-way platform parsed from Tiled `lift=true` objects
+    (e.g. Right Lift x=6200 stops=[2704, 2000, 1312, 624], Left Lift x=24 stops=[2000, 1312]).
+    Mutates the shared pygame.Rect in-place so GameMap.platforms & visible_platforms stay synced!
+    """
+
+    def __init__(self, rect, stops, speed=200.0, wait=1.5):
+        self.rect = rect
+        self.stops = [float(s) for s in stops]
+        self.speed = max(20.0, float(speed))
+        self.wait = max(0.2, float(wait))
+        self.y = float(rect.top)
+        self.idx = 0
+        self.direction = 1
+        self.wait_timer = self.wait
+        self.moving = False
+
+    def update(self, dt):
+        if len(self.stops) < 2:
+            self.moving = False
+            return 0.0
+        old_y = self.y
+        if self.wait_timer > 0.0:
+            self.wait_timer = max(0.0, self.wait_timer - dt)
+            self.moving = False
+            return 0.0
+
+        target_idx = self.idx + self.direction
+        if target_idx < 0 or target_idx >= len(self.stops):
+            self.direction *= -1
+            target_idx = self.idx + self.direction
+
+        target_y = self.stops[target_idx]
+        diff = target_y - self.y
+        step = self.speed * dt
+        if abs(diff) <= step:
+            self.y = target_y
+            self.idx = target_idx
+            self.wait_timer = self.wait
+            self.moving = False
+        else:
+            self.y += step if diff > 0 else -step
+            self.moving = True
+
+        self.rect.top = int(round(self.y))
+        return self.y - old_y
+
+
 def _load_tmx_safe(map_path):
     try:
         return pytmx.load_pygame(map_path, allow_duplicate_names=True)
@@ -47,6 +96,8 @@ class GameMap:
         self.is_golden_hall = ("main_world" in lower_path) or ("sans_arena" in lower_path)
         self.is_tutorial_map = "tutorial" in lower_path
         self.is_vestibule_map = "vestibule" in lower_path
+        self.is_mohg_arena = "mohg_arena" in lower_path
+        self._mohg_bg_surf = None
         self.gold_floor_tile = (
             _load_cached_tile(os.path.join("assets", "tiles", "gold_hall_floor.png"))
             if (self.is_golden_hall or self.is_vestibule_map)
@@ -82,6 +133,9 @@ class GameMap:
         self.polygon_bboxes = []
         self.portals = []
         self.npcs_data = []
+        self.enemies_data = []
+        self.lifts_data = []
+        self.start_pos = None
 
         self.collision_system = CollisionSystem(self)
         self.show_collision_debug = True
@@ -94,11 +148,22 @@ class GameMap:
             layer_name = (getattr(layer, "name", "") or "").strip().lower()
             if layer_name == "collisions":
                 collision_layer = layer
+            elif layer_name == "start":
+                for obj in layer:
+                    ox = float(getattr(obj, "x", 0.0)) + float(getattr(obj, "width", 0.0)) * 0.5
+                    oy = float(getattr(obj, "y", 0.0)) + float(getattr(obj, "height", 0.0))
+                    self.start_pos = (ox, oy)
+                    break
             elif layer_name == "npcs":
                 for obj in layer:
                     npc_data = self._extract_npc_data(obj)
                     if npc_data is not None:
                         self.npcs_data.append(npc_data)
+            elif layer_name == "enemies":
+                for obj in layer:
+                    enemy_data = self._extract_enemy_data(obj)
+                    if enemy_data is not None:
+                        self.enemies_data.append(enemy_data)
             elif layer_name != "checkpoints":
                 for obj in layer:
                     portal_data = self._extract_portal_data(obj)
@@ -158,8 +223,31 @@ class GameMap:
                         "1",
                         "yes",
                     ) or bool(props.get("one_way", False))
-                    if is_one_way:
+                    is_lift = str(props.get("lift", "")).lower() in (
+                        "true",
+                        "1",
+                        "yes",
+                    ) or bool(props.get("lift", False))
+                    if is_one_way or is_lift:
                         self.platforms.append(rect)
+                        if is_lift:
+                            raw_stops = str(props.get("lift_stops", "") or "")
+                            try:
+                                stops = [float(v) for v in raw_stops.split(",") if v.strip()]
+                            except ValueError:
+                                stops = []
+                            if len(stops) >= 2:
+                                try:
+                                    spd = float(props.get("lift_speed", 200.0))
+                                except (TypeError, ValueError):
+                                    spd = 200.0
+                                try:
+                                    wait_s = float(props.get("lift_wait", 1.5))
+                                except (TypeError, ValueError):
+                                    wait_s = 1.5
+                                self.lifts_data.append(
+                                    {"rect": rect, "stops": stops, "speed": spd, "wait": wait_s}
+                                )
                         invisible_art = str(props.get("invisible_art", "")).lower() in (
                             "true",
                             "1",
@@ -169,6 +257,47 @@ class GameMap:
                             self.visible_platforms.append(rect)
                     else:
                         self.collisions.append(rect)
+
+    @staticmethod
+    def _extract_enemy_data(obj):
+        """
+        Parse a Tiled object on the 'enemies' layer (matching GitHub origin/map format):
+        - enemy: 'slimer', 'bat', or 'mushroom' (default 'slimer')
+        - bat uses center (x + w/2, y + h/2); ground mobs use feet (x + w/2, y + h)
+        - patrol_range, is_outpost, ambush
+        """
+        props = getattr(obj, "properties", {}) or {}
+        enemy = str(props.get("enemy") or "slimer").strip().lower()
+        w = float(getattr(obj, "width", 0.0) or 0.0)
+        h = float(getattr(obj, "height", 0.0) or 0.0)
+        ox = float(getattr(obj, "x", 0.0) or 0.0)
+        oy = float(getattr(obj, "y", 0.0) or 0.0)
+        try:
+            patrol_range = float(props.get("patrol_range", 90.0))
+        except (TypeError, ValueError):
+            patrol_range = 90.0
+        raw_outpost = props.get("is_outpost", False)
+        is_outpost = (
+            raw_outpost
+            if isinstance(raw_outpost, bool)
+            else str(raw_outpost).strip().lower() in ("true", "1", "yes")
+        )
+        raw_ambush = props.get("ambush", False)
+        ambush = (
+            raw_ambush
+            if isinstance(raw_ambush, bool)
+            else str(raw_ambush).strip().lower() in ("true", "1", "yes")
+        )
+        y = (oy + h * 0.5) if enemy == "bat" else (oy + h)
+        return {
+            "id": getattr(obj, "id", None),
+            "enemy": enemy,
+            "x": ox + w * 0.5,
+            "y": y,
+            "patrol_range": patrol_range,
+            "is_outpost": is_outpost,
+            "ambush": ambush,
+        }
 
     @staticmethod
     def _extract_npc_data(obj):
@@ -184,9 +313,7 @@ class GameMap:
         name = (getattr(obj, "name", None) or props.get("name") or "NPC").strip()
         raw_dialogue = str(props.get("dialogue", "") or "")
         lines = [ln.strip() for ln in raw_dialogue.split("|") if ln.strip()]
-        if not lines:
-            print(f"[Map System] WARNING: NPC '{name}' has no 'dialogue' property.")
-            lines = ["..."]
+        npc_id = str(props.get("npc_id", "") or "").strip().lower() or None
 
         w = round(getattr(obj, "width", 0) or 0)
         h = round(getattr(obj, "height", 0) or 0)
@@ -199,13 +326,32 @@ class GameMap:
         npc_type = str(
             props.get("type") or getattr(obj, "type", None) or "talk"
         ).strip().lower()
+
+        def _int_prop(k, default):
+            try:
+                return max(1, int(props.get(k, default)))
+            except (TypeError, ValueError):
+                return default
+
+        def _float_prop(k, default):
+            try:
+                return max(0.5, float(props.get(k, default)))
+            except (TypeError, ValueError):
+                return default
+
         return {
             "name": name,
+            "npc_id": npc_id,
             "rect": rect,
             "lines": lines,
             "sprite": props.get("sprite") or None,
             "portrait": props.get("portrait") or None,
             "type": npc_type if npc_type in ("talk", "shop") else "talk",
+            "frames": _int_prop("frames", 1),
+            "rows": _int_prop("rows", 1),
+            "row": _int_prop("row", 1),
+            "fps": _float_prop("fps", 6.0),
+            "faces_left": str(props.get("faces_left", "")).strip().lower() in ("true", "1", "yes"),
         }
 
     @staticmethod
@@ -255,6 +401,13 @@ class GameMap:
     def draw(self, screen, camera_x=0, camera_y=0):
         sw = screen.get_width()
         sh = screen.get_height()
+
+        # 1a. Procedural pre-baked Crimson Temple / Cocoon of the Empyrean backdrop for Mohg Arena
+        if self.is_mohg_arena:
+            if self._mohg_bg_surf is None:
+                self._mohg_bg_surf = self._build_mohg_arena_surface()
+            screen.blit(self._mohg_bg_surf, (-camera_x, -camera_y))
+            return
 
         # 1. Draw Tiled Image Layers & Tile Layers (with viewport culling)
         for layer in self.tmx_data.visible_layers:
@@ -445,6 +598,130 @@ class GameMap:
         camera_x = max(0, min(camera_x, max_camera_x))
         camera_y = max(0, min(camera_y, max_camera_y))
         return camera_x, camera_y
+
+    def _build_mohg_arena_surface(self):
+        """
+        Pre-baked Cocoon of the Empyrean–inspired pixel temple arena (1600 x 768):
+        - Deep violet-black cavern sky + distant gothic colonnade
+        - Giant crimson Empyrean Cocoon silhouette suspended above a stepped blood altar
+        - Crisp flat dark-stone brick floor aligned at exact y = 656 (zero darkness veil)
+        """
+        w, h = self.width, self.height
+        surf = pygame.Surface((w, h))
+
+        # 1. Deep purple-black night sky gradient (stepped pixel bands)
+        bands = [
+            (0, 120, (12, 6, 18)),
+            (120, 260, (20, 8, 24)),
+            (260, 420, (32, 10, 26)),
+            (420, 560, (44, 12, 24)),
+            (560, 656, (28, 10, 18)),
+        ]
+        for y0, y1, col in bands:
+            pygame.draw.rect(surf, col, (0, y0, w, y1 - y0))
+
+        # Subtle crimson nebula glow behind the central Cocoon
+        cocoon_cx, cocoon_cy = w // 2, 345
+        glow = pygame.Surface((680, 460), pygame.SRCALPHA)
+        for rr, col in (
+            (290, (90, 10, 22, 38)),
+            (210, (145, 16, 34, 46)),
+            (130, (200, 29, 50, 52)),
+        ):
+            pygame.draw.ellipse(glow, col, (340 - rr, 230 - int(rr * 0.68), rr * 2, int(rr * 1.36)))
+        surf.blit(glow, (cocoon_cx - 340, cocoon_cy - 230))
+
+        # 2. Distant ruined gothic arches & tall fluted stone columns
+        for px in range(160, w - 100, 180):
+            # Arch span between columns
+            pygame.draw.arc(surf, (24, 14, 28), (px + 24, 58, 152, 160), 0.0, 3.14159, 6)
+            pygame.draw.rect(surf, (22, 14, 26), (px - 22, 40, 44, 616))
+            pygame.draw.rect(surf, (38, 22, 36), (px - 18, 40, 10, 616))
+            pygame.draw.rect(surf, (12, 8, 16), (px - 22, 40, 44, 616), 2)
+            # Column capital & plinth
+            pygame.draw.rect(surf, (46, 26, 40), (px - 30, 52, 60, 14))
+            pygame.draw.rect(surf, (46, 26, 40), (px - 30, 634, 60, 22))
+            # Faint wall brazier glow beside every second pillar
+            if (px // 180) % 2 == 0:
+                pygame.draw.rect(surf, (58, 42, 46), (px - 10, 488, 20, 10))
+                pygame.draw.polygon(
+                    surf, (220, 54, 62), [(px, 464), (px + 8, 488), (px - 8, 488)]
+                )
+                pygame.draw.polygon(
+                    surf, (255, 188, 110), [(px, 472), (px + 4, 488), (px - 4, 488)]
+                )
+
+        # 3. Central Monumental Blood Altar & Cocoon of the Empyrean Silhouette
+        altar_x = cocoon_cx
+        # Stepped obsidian dais in background
+        for step_i, (sw_d, sh_d, sy_d) in enumerate(
+            ((460, 26, 630), (360, 28, 602), (250, 36, 566))
+        ):
+            pygame.draw.rect(surf, (28, 14, 24), (altar_x - sw_d // 2, sy_d, sw_d, sh_d))
+            pygame.draw.line(
+                surf,
+                (118, 28, 44),
+                (altar_x - sw_d // 2, sy_d),
+                (altar_x + sw_d // 2, sy_d),
+                2,
+            )
+
+        # Pelvis-like stone cradle + huge crimson-veined Cocoon egg
+        pygame.draw.polygon(
+            surf,
+            (46, 26, 36),
+            [
+                (altar_x - 108, 566),
+                (altar_x - 132, 484),
+                (altar_x - 74, 496),
+                (altar_x + 74, 496),
+                (altar_x + 132, 484),
+                (altar_x + 108, 566),
+            ],
+        )
+        cocoon_rect = pygame.Rect(altar_x - 78, 212, 156, 292)
+        pygame.draw.ellipse(surf, (44, 14, 24), cocoon_rect)
+        pygame.draw.ellipse(surf, (96, 20, 34), cocoon_rect.inflate(-14, -18), 3)
+        pygame.draw.ellipse(surf, (158, 32, 50), cocoon_rect, 2)
+        # Hanging crimson veins / silk threads from ceiling into the cocoon
+        for vx in (-44, -18, 10, 38):
+            pygame.draw.line(surf, (98, 18, 32), (altar_x + vx, 0), (altar_x + vx // 2, 224), 2)
+        # Dried blood rivulets along the cocoon & cradle
+        for rx, ry0, ry1 in ((-32, 290, 486), (0, 250, 502), (28, 310, 478)):
+            pygame.draw.line(surf, (140, 22, 40), (altar_x + rx, ry0), (altar_x + rx + 4, ry1), 3)
+
+        # 4. Solid Left & Right Temple Boundary Pillars (exact x=0..112 and x=1488..1600)
+        for col_rect in self.collisions:
+            if col_rect.width <= 128 and col_rect.height >= 400:
+                pygame.draw.rect(surf, (24, 14, 24), col_rect)
+                pygame.draw.rect(surf, (58, 28, 38), col_rect, 3)
+                for by in range(48, 656, 48):
+                    pygame.draw.line(
+                        surf, (42, 22, 34), (col_rect.left, by), (col_rect.right, by), 2
+                    )
+
+        # 5. Continuous Flat Stone Brick Floor (exact top y = 656)
+        floor_y = 656
+        pygame.draw.rect(surf, (28, 18, 26), (0, floor_y, w, h - floor_y))
+        # Crisp dark-gold & crimson trim along the walkable surface line
+        pygame.draw.rect(surf, (112, 34, 48), (0, floor_y, w, 4))
+        pygame.draw.line(surf, (196, 152, 92), (0, floor_y), (w, floor_y), 2)
+        # Stepped temple stone brickwork
+        brick_h = 24
+        brick_w = 56
+        for row_i, by in enumerate(range(floor_y + 4, h, brick_h)):
+            offset = (brick_w // 2) if (row_i % 2 == 1) else 0
+            pygame.draw.line(surf, (18, 10, 18), (0, by), (w, by), 2)
+            for bx in range(-offset, w, brick_w):
+                shade = (36, 22, 32) if ((bx // brick_w + row_i) % 3 == 0) else (30, 18, 28)
+                pygame.draw.rect(surf, shade, (bx + 2, by + 2, brick_w - 4, brick_h - 4))
+                pygame.draw.line(surf, (18, 10, 18), (bx, by), (bx, by + brick_h), 2)
+
+        # Subtle static dark-crimson bloodstains near the center floor
+        for stain_x, stain_w in ((640, 96), (780, 140), (930, 82)):
+            pygame.draw.rect(surf, (92, 16, 28), (stain_x, floor_y + 2, stain_w, 4))
+
+        return surf
 
     def draw_collision_debug(self, screen, camera_x=0, camera_y=0):
         if not self.show_collision_debug:

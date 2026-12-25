@@ -10,6 +10,7 @@ All writes use atomic replacement (*.tmp -> flush + fsync -> os.replace).
 
 import json
 import os
+import time
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -52,7 +53,17 @@ def _atomic_write_json(path: Path, payload: Dict[str, Any]) -> bool:
             json.dump(payload, f, indent=2, ensure_ascii=False)
             f.flush()
             os.fsync(f.fileno())
-        os.replace(tmp_path, path)
+        last_err = None
+        for attempt in range(3):
+            try:
+                os.replace(tmp_path, path)
+                last_err = None
+                break
+            except PermissionError as exc:
+                last_err = exc
+                time.sleep(0.02 * (attempt + 1))
+        if last_err is not None:
+            raise last_err
         return True
     except Exception as exc:
         print(f"[SaveManager] Failed atomic write to {path.name}: {exc}")
@@ -115,6 +126,8 @@ def format_area_label(map_path: str) -> str:
         return "VERGIL"
     if "basement" in name:
         return "SEWER"
+    if "mohg" in name:
+        return "MOHG"
     if "boss2" in name:
         return "BOSS 2"
     stem = os.path.splitext(name)[0].replace("_", " ").upper()
@@ -147,11 +160,21 @@ def load_slot(slot_id: int) -> Tuple[str, Optional[Dict[str, Any]]]:
     if not _validate_slot_data(data):
         print(f"[SaveManager] WARNING: {path.name} failed schema validation; marking CORRUPTED.")
         return STATUS_CORRUPTED, None
-    # Backward compatibility: legacy saves default difficulty='hell' & miniboss_defeated=False
+    # Backward compatibility: legacy saves default missing fields cleanly without crashing
     data["difficulty"] = normalize_difficulty(data.get("difficulty", DEFAULT_DIFFICULTY))
     world = data.get("world")
-    if isinstance(world, dict) and "miniboss_defeated" not in world:
-        world["miniboss_defeated"] = False
+    if isinstance(world, dict):
+        if "miniboss_defeated" not in world:
+            world["miniboss_defeated"] = False
+        if "mohg_defeated" not in world:
+            bd = world.get("boss_defeated")
+            world["mohg_defeated"] = bool(bd.get("mohg", False)) if isinstance(bd, dict) else False
+        if "tutorial_state" not in world or not isinstance(world.get("tutorial_state"), dict):
+            world["tutorial_state"] = {}
+        if "tutorial_completed" not in world:
+            world["tutorial_completed"] = bool(world["tutorial_state"].get("tutorial_completed", False))
+        if "mohg_intro_seen" not in world:
+            world["mohg_intro_seen"] = False
     return STATUS_VALID, data
 
 

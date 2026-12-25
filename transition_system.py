@@ -1,8 +1,30 @@
 import math
+import os
 import random
 import pygame
 from Settings import WIDTH, HEIGHT, get_pixel_font
 from VFX import draw_floating_prompt_box, PortalTeleportVFX
+
+_WAYGATE_FRAME_CACHE = {}
+
+
+def _get_waygate_frames(dormant=False):
+    key = "dormant" if dormant else "active"
+    if key in _WAYGATE_FRAME_CACHE:
+        return _WAYGATE_FRAME_CACHE[key]
+    fname = "waygate_dormant.png" if dormant else "waygate_active.png"
+    n_frames = 2 if dormant else 6
+    path = os.path.join("assets", "sprites", "sewer", fname)
+    frames = []
+    if os.path.exists(path):
+        sheet = pygame.image.load(path).convert_alpha()
+        sw, sh = sheet.get_size()
+        fw = max(1, sw // n_frames)
+        for i in range(n_frames):
+            if i * fw + fw <= sw:
+                frames.append(sheet.subsurface(pygame.Rect(i * fw, 0, fw, sh)).copy())
+    _WAYGATE_FRAME_CACHE[key] = frames
+    return frames
 
 
 class MapTrigger:
@@ -25,6 +47,8 @@ class MapTrigger:
         unlocked=False,
         trigger_mode="interact",
         hidden=False,
+        portal_style="default",
+        dormant=False,
     ):
         self.rect = rect if isinstance(rect, pygame.Rect) else pygame.Rect(rect)
         self.interaction_rect = self.rect.inflate(36, 20)
@@ -35,6 +59,8 @@ class MapTrigger:
         self.name = name
         self.trigger_mode = trigger_mode  # "interact" ([E]), "collision" (auto overlap), "hole_jump" (overlap + jump)
         self.hidden = bool(hidden)
+        self.portal_style = str(portal_style or "default")  # "default", "waygate", "waygate_return"
+        self.dormant = bool(dormant)
 
         self.unlocked = bool(unlocked)
         self.unlock_anim_timer = 0.65 if self.unlocked else 0.0
@@ -103,6 +129,10 @@ class MapTrigger:
         if self.hidden or not self.unlocked:
             return
 
+        if self.portal_style in ("waygate", "waygate_return"):
+            self._draw_waygate(screen, camera_x, camera_y, font, boss=boss)
+            return
+
         cx, cy = self.rect.center
         sx = int(round(cx - camera_x))
         locked = self.is_locked(boss)
@@ -168,6 +198,61 @@ class MapTrigger:
                 font,
                 border_color=(140, 225, 255),
                 text_color=(245, 252, 255),
+            )
+
+    def _draw_waygate(self, screen, camera_x, camera_y, font, boss=None):
+        """
+        Elden Ring–inspired Blood-Stained Sending Gate (Waygate):
+        Uses pre-baked 1x->3x NEAREST carved rune stone sprite sheets (zero per-frame pixel loops!)
+        plus drifting crimson embers & blood mist particles.
+        """
+        cx = self.rect.centerx
+        sx = int(round(cx - camera_x))
+        by = int(round(self.rect.bottom - camera_y))
+        sw, sh = screen.get_size()
+        if sx < -140 or sx > sw + 140 or by < -40 or by > sh + 180:
+            return
+
+        locked = self.is_locked(boss)
+        t = self.anim_timer
+        is_return = self.portal_style == "waygate_return"
+
+        frames = _get_waygate_frames(dormant=(self.dormant or locked))
+        arch_top = by - 144
+        if frames:
+            fps = 2.0 if (self.dormant or locked) else 7.5
+            idx = max(0, min(len(frames) - 1, int(t * fps) % len(frames)))
+            img = frames[idx]
+            arch_top = by - img.get_height()
+            screen.blit(img, (sx - img.get_width() // 2, arch_top))
+        else:
+            pygame.draw.rect(screen, (62, 54, 68), (sx - 40, by - 126, 80, 126), 4)
+            arch_top = by - 126
+
+        # Drifting crimson embers & blood-mist wisps around the stone arch
+        if not locked:
+            ember_count = 3 if self.dormant else 8
+            for i in range(ember_count):
+                phase = (t * 0.55 + i * 0.37) % 1.0
+                ex = sx + int(math.sin(t * 2.1 + i * 1.9) * 38)
+                ey = by - 14 - int(phase * 134)
+                col = (255, 86, 98) if i % 2 == 0 else (200, 32, 52)
+                sz = 3 if phase < 0.7 else 2
+                pygame.draw.rect(screen, col, (ex - sz // 2, ey - sz // 2, sz, sz))
+
+        # Floating minimal pixel prompt ([E] EXAMINE or [E] RETURN)
+        if self.trigger_mode == "interact" and self.can_interact and not locked:
+            prompt_text = "[E] RETURN" if is_return else "[E] EXAMINE"
+            draw_floating_prompt_box(
+                screen,
+                cx,
+                arch_top - 14,
+                camera_x,
+                camera_y,
+                prompt_text,
+                font,
+                border_color=(200, 168, 107) if not is_return else (230, 46, 77),
+                text_color=(248, 236, 210),
             )
 
     def draw_debug(self, screen, camera_x, camera_y, boss=None):
@@ -263,6 +348,8 @@ class TransitionManager:
         self.focus_screen_pos = (WIDTH // 2, HEIGHT // 2)
         self.overlay = pygame.Surface((WIDTH, HEIGHT))
         self.overlay.fill((0, 0, 0))
+        self._waygate_veil = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
+        self._waygate_ring = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
         self.iris_low_w = WIDTH // 4
         self.iris_low_h = HEIGHT // 4
         self.iris_low_surf = pygame.Surface(
@@ -364,15 +451,17 @@ class TransitionManager:
                     screen, (150, 150, 160), (int(x), int(y)), (int(x), int(y + length)), 1
                 )
             # 中央淡淡的 B1
-            fade = min(1.0, self.hold_timer / 0.3) * min(
-                1.0, (self.FALL_HOLD_TIME - self.hold_timer) / 0.3
+            fade = max(
+                0.0,
+                min(1.0, self.hold_timer / 0.3)
+                * min(1.0, (self.FALL_HOLD_TIME - self.hold_timer) / 0.3),
             )
             if fade > 0.0:
                 txt = self._banner_font.render("B1", False, (200, 200, 210))
-                txt.set_alpha(int(150 * fade))
+                txt.set_alpha(max(0, min(255, int(150 * fade))))
                 screen.blit(txt, txt.get_rect(center=(WIDTH // 2, HEIGHT // 2)))
             return
-        self.overlay.set_alpha(int(self.alpha))
+        self.overlay.set_alpha(max(0, min(255, int(self.alpha))))
         screen.blit(self.overlay, (0, 0))
 
     def draw(self, screen):
@@ -414,9 +503,27 @@ class TransitionManager:
                 self.iris_low_surf, (WIDTH, HEIGHT)
             )
             screen.blit(scaled_iris, (0, 0))
+        elif self.mode == "WAYGATE":
+            # Deep black-crimson Waygate dimensional fade (reuses pre-allocated Surfaces!)
+            r_val = max(0, min(255, int(42 * math.sin(progress * math.pi))))
+            a_val = max(0, min(255, int(self.alpha)))
+            self._waygate_veil.fill((r_val, 4, 10, a_val))
+            screen.blit(self._waygate_veil, (0, 0))
+            if 0.08 < progress < 0.92:
+                ring_r = max(12, int(max(WIDTH, HEIGHT) * 0.55 * (1.0 - progress * 0.85)))
+                ring_a = max(0, min(255, int(150 * math.sin(progress * math.pi))))
+                self._waygate_ring.fill((0, 0, 0, 0))
+                pygame.draw.circle(
+                    self._waygate_ring,
+                    (200, 29, 50, ring_a),
+                    self.focus_screen_pos,
+                    ring_r,
+                    4,
+                )
+                screen.blit(self._waygate_ring, (0, 0))
         else:
             # 死亡重生黑幕淡入淡出
-            self.overlay.set_alpha(int(self.alpha))
+            self.overlay.set_alpha(max(0, min(255, int(self.alpha))))
             screen.blit(self.overlay, (0, 0))
 
         if self.banner_text and progress > 0.35:

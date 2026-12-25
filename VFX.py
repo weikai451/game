@@ -2,6 +2,13 @@ import math
 import os
 import random
 import pygame
+
+
+def _clamp_alpha(val):
+    """Strictly clamp any alpha/color channel to 0..255 (prevents Pygame ValueError on dt spikes)."""
+    if val != val:  # NaN guard
+        return 0
+    return max(0, min(255, int(round(val))))
 from Settings import (
     GROUND_Y,
     COLOR_DEBUG_HITBOX,
@@ -638,12 +645,12 @@ class GroundShockwaveVFX(BaseVFX):
         gy = int(self.ground_y - camera_y)
 
         if self.elapsed < self.windup_time:
-            wp = self.elapsed / max(self.windup_time, 0.01)
-            r = int(self.radius * (1.25 - 0.35 * wp))
-            alpha = int(80 + 140 * wp)
+            wp = max(0.0, min(1.0, self.elapsed / max(self.windup_time, 0.01)))
+            r = max(4, int(self.radius * (1.25 - 0.35 * wp)))
+            alpha = _clamp_alpha(80 + 140 * wp)
             warn_surf = pygame.Surface((r * 2 + 8, r * 2 + 8), pygame.SRCALPHA)
             pygame.draw.circle(
-                warn_surf, (130, 80, 255, int(alpha * 0.35)), (r + 4, r + 4), r
+                warn_surf, (130, 80, 255, _clamp_alpha(alpha * 0.35)), (r + 4, r + 4), r
             )
             pygame.draw.circle(
                 warn_surf, (180, 220, 255, alpha), (r + 4, r + 4), r, 2
@@ -659,13 +666,13 @@ class GroundShockwaveVFX(BaseVFX):
         else:
             act_elapsed = self.elapsed - self.windup_time
             act_total = self.active_time + self.recovery_time
-            ap = min(1.0, act_elapsed / max(act_total, 0.01))
-            alpha = int(245 * (1.0 - ap * 0.85))
-            r = self.radius
+            ap = max(0.0, min(1.0, act_elapsed / max(act_total, 0.01)))
+            alpha = _clamp_alpha(245 * (1.0 - ap * 0.85))
+            r = max(4, int(self.radius))
             surf = pygame.Surface((r * 2 + 20, r * 2 + 20), pygame.SRCALPHA)
             cx, cy = r + 10, r + 10
 
-            pygame.draw.circle(surf, (45, 25, 110, int(alpha * 0.75)), (cx, cy), r)
+            pygame.draw.circle(surf, (45, 25, 110, _clamp_alpha(alpha * 0.75)), (cx, cy), r)
             pygame.draw.circle(surf, (130, 220, 255, alpha), (cx, cy), r, 3)
 
             for ang in self.slash_lines:
@@ -1316,10 +1323,16 @@ def draw_debug_boxes(
 
     if vfx_group is not None:
         for vfx in vfx_group:
-            vx, vy = vfx.anchor_point
-            pygame.draw.circle(
-                screen, (255, 180, 40), (vx - camera_x, vy - camera_y), 3
-            )
+            anchor = getattr(vfx, "anchor_point", None)
+            if anchor is None:
+                v_rect = getattr(vfx, "rect", None)
+                if v_rect is not None:
+                    anchor = v_rect.center
+            if anchor is not None:
+                vx, vy = anchor
+                pygame.draw.circle(
+                    screen, (255, 180, 40), (int(vx - camera_x), int(vy - camera_y)), 3
+                )
 
     for hb in active_hitboxes:
         if hb.active:
@@ -1460,7 +1473,11 @@ class BoneWaveVFX(BaseVFX):
         if self.cur_height < 4:
             return
 
-        crop_rect = pygame.Rect(0, 0, self.bone_w, min(self.max_height, self.cur_height))
+        crop_rect = pygame.Rect(0, 0, self.bone_w, min(self.max_height, self.cur_height)).clip(
+            self.bone_img.get_rect()
+        )
+        if crop_rect.width <= 0 or crop_rect.height <= 0:
+            return
         sub = self.bone_img.subsurface(crop_rect)
         screen.blit(sub, (sx - self.bone_w // 2, gy - crop_rect.height))
 
@@ -1610,7 +1627,7 @@ class GasterBlasterVFX(BaseVFX):
         self.blaster_closed = pygame.transform.rotate(closed_raw, rot_deg)
         self.blaster_open = pygame.transform.rotate(open_raw, rot_deg)
         beam_stretched = pygame.transform.scale(
-            beam_raw, (int(self.beam_length), self.beam_width)
+            beam_raw, (max(1, int(self.beam_length)), max(1, int(self.beam_width)))
         )
         self.beam_img = pygame.transform.rotate(beam_stretched, rot_deg)
 
@@ -1704,8 +1721,8 @@ class GasterBlasterVFX(BaseVFX):
             return
 
         # 3. RECOVERY: Fading blaster & beam afterglow
-        rp = (self.elapsed - self.windup - self.active_time) / max(self.recovery_time, 0.01)
-        alpha = max(0, int(255 * (1.0 - rp)))
+        rp = max(0.0, min(1.0, (self.elapsed - self.windup - self.active_time) / max(self.recovery_time, 0.01)))
+        alpha = _clamp_alpha(255 * (1.0 - rp))
         if alpha > 8:
             ghost = self.blaster_open.copy()
             ghost.set_alpha(alpha)
@@ -2250,9 +2267,9 @@ class BlueSoulHeartVFX(BaseVFX):
 
         # Expanding blue telekinesis shockwave ring
         if p < 0.55:
-            rp = p / 0.55
-            r = int(14 + 42 * rp)
-            ra = int(220 * (1.0 - rp))
+            rp = max(0.0, min(1.0, p / 0.55))
+            r = max(4, int(14 + 42 * rp))
+            ra = _clamp_alpha(220 * (1.0 - rp))
             ring_surf = pygame.Surface((r * 2 + 8, r * 2 + 8), pygame.SRCALPHA)
             pygame.draw.circle(ring_surf, (0, 195, 255, ra), (r + 4, r + 4), r, 3)
             screen.blit(ring_surf, (sx - r - 4, sy - r - 4))
@@ -2374,7 +2391,11 @@ class GroundBoneTrapVFX(BaseVFX):
         if self.cur_height < 4:
             return
 
-        crop = pygame.Rect(0, 0, self.bone_w, min(self.bone_height, self.cur_height))
+        crop = pygame.Rect(0, 0, self.bone_w, min(self.bone_height, self.cur_height)).clip(
+            self.bone_img.get_rect()
+        )
+        if crop.width <= 0 or crop.height <= 0:
+            return
         sub = self.bone_img.subsurface(crop)
         spacing = self.trap_width / max(1, self.num_bones)
         for i in range(self.num_bones):

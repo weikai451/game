@@ -103,11 +103,14 @@ class Sans(BaseBoss):
         self.intro_duration = 4.0  # 2.0s zoom-in cutscene + 2.0s smooth pixel Title Card
         self.intro_progress = 0.0
         self.waiting_for_dialogue = False
+        self._bgm_started_this_fight = False
         self.state = BossState.INTRO
-        # Explicit arena horizontal bounds (prevent Telekinesis Slam / Dodge leaving Boss Arena!)
+        # Explicit 4-way arena bounds (prevent Telekinesis Slam / Dodge / Teleport leaving Boss Arena!)
         default_w = float(getattr(game_map, "width", 1664)) if game_map is not None else 1664.0
         self.arena_left_x = 120.0
         self.arena_right_x = max(320.0, default_w - 120.0)
+        self.arena_ceiling_y = max(64.0, float(ground_y) - 560.0)
+        self.arena_floor_y = float(ground_y)
 
         self.animator.load_animation("idle", "assets/sprites/sans/sans_idle.png", 4, 1.0)
         self.animator.load_animation("Run", "assets/sprites/sans/sans_move.png", 4, 1.0)
@@ -446,14 +449,112 @@ class Sans(BaseBoss):
             self.skill_cooldowns[BossState.ATTACK_3] = 3.6 * self.cooldown_scale
             self.change_state(BossState.COOLDOWN, cooldown_duration=0.80)
 
+    def clamp_player_to_arena(self):
+        """Strictly keep the player inside Sans's 4-way arena bounds (respects Debug Fly mode)."""
+        p = self.target
+        if p is None or not p.alive() or getattr(p, "is_flying", False):
+            return
+        prect = getattr(p, "collision_rect", p.rect)
+        half_w = max(14.0, prect.width * 0.5)
+        full_h = max(40.0, float(prect.height))
+        lo_x = float(self.arena_left_x) + half_w + 12.0
+        hi_x = float(self.arena_right_x) - half_w - 12.0
+        if hi_x < lo_x:
+            lo_x = hi_x = (float(self.arena_left_x) + float(self.arena_right_x)) * 0.5
+        lo_y = float(self.arena_ceiling_y) + full_h + 12.0
+        hi_y = float(self.arena_floor_y) + 2.0
+
+        changed = False
+        nx = max(lo_x, min(hi_x, float(p.pos_x)))
+        ny = max(lo_y, min(hi_y, float(p.pos_y)))
+        if nx != p.pos_x:
+            p.pos_x = nx
+            if getattr(p, "is_dashing", False):
+                p.is_dashing = False
+                p.dash_timer = 0.0
+            p.velocity_x = 0.0
+            p.knockback_vel_x = 0.0
+            changed = True
+        if ny != p.pos_y:
+            p.pos_y = ny
+            if ny == lo_y and p.velocity_y < 0.0:
+                p.velocity_y = 0.0
+            elif ny == hi_y and p.velocity_y > 0.0:
+                p.velocity_y = 0.0
+            changed = True
+        if changed:
+            p.sync_boxes()
+
+    def safe_teleport_player(self, target_x, target_y, clear_momentum=True, set_vy=None):
+        """
+        Safely teleport the target player strictly inside Sans's 4-way arena bounds:
+        - Accounts for player half-width & height (midbottom anchor)
+        - Checks against solid map collisions / arena barriers so collision push-out never ejects player
+        - Cancels in-progress Q-Dash & clears residual horizontal velocity
+        - Respects Debug Fly / Noclip mode (skips forced teleport while flying)
+        Returns (final_x, final_y).
+        """
+        p = self.target
+        if p is None or not p.alive() or getattr(p, "is_flying", False):
+            return (float(target_x), float(target_y))
+
+        prect = getattr(p, "collision_rect", p.rect)
+        half_w = max(14.0, prect.width * 0.5)
+        full_h = max(40.0, float(prect.height))
+        lo_x = float(self.arena_left_x) + half_w + 18.0
+        hi_x = float(self.arena_right_x) - half_w - 18.0
+        if hi_x < lo_x:
+            lo_x = hi_x = (float(self.arena_left_x) + float(self.arena_right_x)) * 0.5
+        lo_y = float(self.arena_ceiling_y) + full_h + 24.0
+        hi_y = float(self.arena_floor_y)
+
+        fx = max(lo_x, min(hi_x, float(target_x)))
+        fy = max(lo_y, min(hi_y, float(target_y)))
+
+        # Verify target collision_rect does not overlap any solid tile or arena barrier!
+        solids = getattr(self.game_map, "collisions", ()) if self.game_map is not None else ()
+        if solids:
+            probe = pygame.Rect(0, 0, prect.width, prect.height)
+            mid_x = (lo_x + hi_x) * 0.5
+            found_free = False
+            for step in range(10):
+                probe.midbottom = (int(round(fx)), int(round(fy)))
+                if not any(probe.colliderect(w) for w in solids):
+                    found_free = True
+                    break
+                # Nudge toward horizontal arena center and gently lower toward floor
+                fx += (mid_x - fx) * 0.30
+                fy = min(hi_y, fy + 18.0)
+                fx = max(lo_x, min(hi_x, fx))
+            if not found_free:
+                fx = mid_x
+                fy = min(hi_y, max(lo_y, float(self.arena_floor_y) - 96.0))
+
+        if clear_momentum:
+            p.is_dashing = False
+            p.dash_timer = 0.0
+            p.velocity_x = 0.0
+            p.knockback_vel_x = 0.0
+
+        p.pos_x = float(fx)
+        p.pos_y = float(fy)
+        if set_vy is not None:
+            p.velocity_y = float(set_vy)
+            p.on_ground = False
+            p.on_one_way_platform = False
+        p.sync_boxes()
+        return (fx, fy)
+
     def _pick_safe_telekinesis_landing(self, map_width):
         """
         Choose a guaranteed-safe landing coordinate (land_x, land_y) strictly INSIDE
-        the Boss Arena bounds ([arena_left_x, arena_right_x]) on either a Judgement Hall
-        One-Way Platform or a clear segment of the arena floor.
+        the Boss Arena 4-way bounds ([arena_left_x, arena_right_x] x [arena_ceiling_y, arena_floor_y])
+        so multi-floor maps (2F/3F/4F) NEVER teleport the player through the ceiling!
         """
         left_bound = float(getattr(self, "arena_left_x", 120.0))
         right_bound = min(float(map_width) - 80.0, float(getattr(self, "arena_right_x", map_width - 120.0)))
+        ceil_y = float(getattr(self, "arena_ceiling_y", 64.0))
+        floor_y = float(getattr(self, "arena_floor_y", self.ground_y))
         if right_bound - left_bound < 240.0:
             left_bound = max(120.0, self.pos_x - 360.0)
             right_bound = min(float(map_width) - 120.0, self.pos_x + 360.0)
@@ -463,27 +564,28 @@ class Sans(BaseBoss):
             for plat in getattr(self.game_map, "platforms", ()):
                 if (
                     plat.width >= 160
-                    and plat.left >= left_bound + 40.0
-                    and plat.right <= right_bound - 40.0
+                    and plat.left >= left_bound + 48.0
+                    and plat.right <= right_bound - 48.0
+                    and (ceil_y + 150.0) <= plat.top <= (floor_y - 40.0)
                 ):
                     candidates.append((float(plat.centerx), float(plat.top)))
 
-        floor_y = float(self.ground_y)
         min_x = left_bound + 120.0
         max_x = max(min_x + 80.0, right_bound - 120.0)
         candidates.append((random.uniform(min_x, max_x), floor_y))
         candidates.append((random.uniform(min_x, max_x), floor_y))
         land_x, land_y = random.choice(candidates)
-        land_x = max(left_bound + 80.0, min(right_bound - 80.0, land_x))
+        land_x = max(left_bound + 96.0, min(right_bound - 96.0, land_x))
+        land_y = max(ceil_y + 150.0, min(floor_y, land_y))
         return (land_x, land_y)
 
     def _update_attack_4_telekinesis_slam(self, active_hitboxes, vfx_group, map_width):
         """
         Attack 4 — Telekinesis Slam & Ground Bone Trap (念力傳送摔落＋地面突刺骨頭):
         - WINDUP (0.0 .. 0.35s): Sans raises hand with blue eye flare.
-        - ACTIVE (0.35s): Overlays Blue Soul Heart on Player, teleports Player above a safe
-          floor/platform, slams them downward (vel_y = 680), and spawns a 0.52s Warning Zone
-          followed by erupting sharp ground bones!
+        - ACTIVE (0.35s): Overlays Blue Soul Heart on Player, safely teleports Player inside
+          arena bounds above a safe floor/platform, slams them downward (vel_y = 680), and
+          spawns a 0.52s Warning Zone followed by erupting sharp ground bones!
         """
         windup_end = 0.35
         active_end = 1.45
@@ -499,14 +601,12 @@ class Sans(BaseBoss):
                 self.combo_step = 1
                 if self.target is not None and self.target.alive():
                     land_x, land_y = self._pick_safe_telekinesis_landing(map_width)
-
-                    # Teleport player cleanly above the chosen safe surface & slam downward!
-                    self.target.pos_x = float(land_x)
-                    self.target.pos_y = max(140.0, float(land_y) - 125.0)
-                    self.target.velocity_y = 680.0
-                    self.target.on_ground = False
-                    self.target.on_one_way_platform = False
-                    self.target.sync_boxes()
+                    safe_x, _ = self.safe_teleport_player(
+                        land_x,
+                        land_y - 125.0,
+                        clear_momentum=True,
+                        set_vy=680.0,
+                    )
 
                     self.pending_screen_shake = max(self.pending_screen_shake, 0.22)
                     get_audio().play_sfx("blue_soul_slam")
@@ -517,7 +617,7 @@ class Sans(BaseBoss):
 
                     # Warning Zone (0.52s) -> Sharp Ground Bone Trap (0.52s)
                     trap_vfx = GroundBoneTrapVFX(
-                        center_x=land_x,
+                        center_x=safe_x,
                         ground_y=land_y,
                         width=224,
                         bone_height=76,
@@ -641,14 +741,20 @@ class Sans(BaseBoss):
             right_b = min(float(map_width) - 28.0, center_x + 80.0)
 
         px = self.target.pos_x if (self.target and self.target.alive()) else (left_b + right_b) * 0.5
-        floor_y = float(self.ground_y)
+        floor_y = float(getattr(self, "arena_floor_y", self.ground_y))
+        ceil_y = float(getattr(self, "arena_ceiling_y", 64.0))
 
         # Alternate: 0 -> behind player on ground, 1 -> elevated arena platform, 2 -> mid-air hover, 3 -> opposite flank
         mode = step_idx % 4
         if mode == 1 and self.game_map is not None:
             valid_plats = [
                 p for p in getattr(self.game_map, "platforms", ())
-                if p.width >= 140 and p.left >= left_b - 20.0 and p.right <= right_b + 20.0
+                if (
+                    p.width >= 140
+                    and p.left >= left_b - 20.0
+                    and p.right <= right_b + 20.0
+                    and (ceil_y + 130.0) <= p.top <= (floor_y - 40.0)
+                )
             ]
             if valid_plats:
                 plat = random.choice(valid_plats)
@@ -657,7 +763,7 @@ class Sans(BaseBoss):
         if mode == 2:
             side = -1 if px > (left_b + right_b) * 0.5 else 1
             tx = max(left_b, min(right_b, px + side * random.uniform(210.0, 310.0)))
-            return (tx, max(220.0, floor_y - 145.0), True)
+            return (tx, max(ceil_y + 125.0, floor_y - 145.0), True)
 
         if mode == 0:
             p_face = 1 if getattr(self.target, "facing_right", True) else -1
@@ -1013,7 +1119,7 @@ class Sans(BaseBoss):
             self.image = pygame.transform.flip(self.image, True, False).convert_alpha()
         if self._death_alpha < 254.0:
             self.image = self.image.copy()
-            self.image.set_alpha(int(self._death_alpha))
+            self.image.set_alpha(max(0, min(255, int(self._death_alpha))))
         self.sync_boxes()
         # Subtle shocked crouch / trembling offset while clutching chest
         if t < 1.60:
@@ -1030,6 +1136,7 @@ class Sans(BaseBoss):
         self._chain_tp_hover = False
         self._death_alpha = 255.0
         self.title_card_active = False
+        self._bgm_started_this_fight = False
         self.dodge_timer = 0.0
         self.dodge_vel_x = 0.0
         self.dodge_afterimages.clear()
@@ -1040,10 +1147,11 @@ class Sans(BaseBoss):
 
     def draw_extras(self, surface, camera_x=0, camera_y=0):
         """Render translucent cyan dodge afterimages + intensified cyan/gold eye flame (<20 stamina)."""
-        for ghost, rect, alpha in self.dodge_afterimages:
-            if alpha > 8:
+        for ghost, rect, alpha in self.dodge_afterimages[-14:]:
+            a_b = max(0, min(255, int(alpha)))
+            if a_b > 8:
                 img = ghost.copy()
-                img.set_alpha(int(alpha))
+                img.set_alpha(a_b)
                 surface.blit(img, rect.move(-camera_x, -camera_y))
 
         if self.state == BossState.DYING and self.alive():
@@ -1192,6 +1300,7 @@ class Sans(BaseBoss):
     def begin_intro_cutscene(self):
         """Immediately launch Sans's 1.40x Intro Cutscene -> Pixel Title Card -> Battle!"""
         self.waiting_for_dialogue = False
+        self._bgm_started_this_fight = False
         self.change_state(BossState.INTRO)
 
     def update(self, dt=1 / 60, active_hitboxes=None, vfx_group=None, map_width=1600):
@@ -1264,9 +1373,13 @@ class Sans(BaseBoss):
                     vfx_group.add(SansIntroVFX(self, duration=cutscene_end))
             elif self.combo_step == 1 and self.state_timer >= cutscene_end:
                 # Begin smooth 2.0s pixel Title Card fade-in ('The weakest ?' -> 'Sans')
+                # AND start Sans BGM on this exact frame (one-shot; plays seamlessly into combat!)
                 self.combo_step = 2
                 self.title_card_active = True
                 self.title_card_timer = 0.0
+                if not self._bgm_started_this_fight:
+                    self._bgm_started_this_fight = True
+                    get_audio().play_bgm("sans_theme", volume=0.32, loops=-1)
             elif self.combo_step == 2 and self.state_timer >= cutscene_end + 0.60:
                 # Heavy impact SFX + micro screen shake when huge 'Sans' reveals!
                 self.combo_step = 3

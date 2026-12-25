@@ -54,11 +54,25 @@ class AudioManager:
         "level_clear": (0.72, 350),
     }
 
+    # Registered BGM tracks: canonical_key -> (candidate_filename_stems, default_base_vol)
+    BGM_TRACKS = {
+        "sans_theme": (("sans_theme",), 0.32),
+        "vergil_theme": (("vergil_theme",), 0.40),
+        "bgm_mohg": (("mohg_theme", "Mohg-Lord-of-Blood"), 0.42),
+    }
+    BGM_ALIASES = {
+        "mohg_theme": "bgm_mohg",
+        "Mohg-Lord-of-Blood": "bgm_mohg",
+        "bgm_sans": "sans_theme",
+        "bgm_vergil": "vergil_theme",
+    }
+
     def __init__(self, audio_dir="assets/audio"):
         self.audio_dir = audio_dir
         self.enabled = False
         self.sounds = {}
         self._last_play_ms = {}
+        self._warned_missing_bgm = set()
         self.current_bgm = None
         self._current_bgm_base_vol = 0.40
 
@@ -142,35 +156,58 @@ class AudioManager:
         if now_ms - last_ms < min_interval:
             return
         self._last_play_ms[name] = now_ms
-        snd.play()
+        try:
+            snd.play()
+        except pygame.error as exc:
+            print(f"[AudioManager] Warning: failed playing SFX '{name}': {exc}")
+
+    def _canonical_bgm_key(self, track_name: str) -> str:
+        key = str(track_name or "").strip()
+        return self.BGM_ALIASES.get(key, key)
 
     def _resolve_bgm_path(self, track_name: str):
-        for ext in (".ogg", ".mp3", ".wav"):
-            path = os.path.join(self.audio_dir, f"{track_name}{ext}")
-            if os.path.exists(path):
-                return path
+        canonical = self._canonical_bgm_key(track_name)
+        stems = self.BGM_TRACKS.get(canonical, ((canonical,), 0.40))[0]
+        for stem in stems:
+            for ext in (".ogg", ".mp3", ".wav"):
+                path = os.path.join(self.audio_dir, f"{stem}{ext}")
+                if os.path.exists(path):
+                    return path
         return None
 
-    def play_bgm(self, track_name="sans_theme", volume=0.40, loops=-1):
-        """Start looping BGM if not already playing this track."""
+    def play_bgm(self, track_name="sans_theme", volume=None, loops=-1):
+        """Start looping BGM if not already playing this track (missing-file safe)."""
+        canonical = self._canonical_bgm_key(track_name)
         if not self.enabled:
-            return
-        if self.current_bgm == track_name and pygame.mixer.music.get_busy():
-            return
-        path = self._resolve_bgm_path(track_name)
+            return False
+        if self.current_bgm == canonical and pygame.mixer.music.get_busy():
+            return True
+        path = self._resolve_bgm_path(canonical)
         if path is None:
-            return
+            if canonical not in self._warned_missing_bgm:
+                self._warned_missing_bgm.add(canonical)
+                stems = self.BGM_TRACKS.get(canonical, ((canonical,), 0.40))[0]
+                expected = os.path.join(self.audio_dir, f"{stems[0]}.ogg")
+                print(
+                    f"[AudioManager] BGM '{canonical}' not found; place audio file at "
+                    f"'{expected}' (supports .ogg/.mp3/.wav). Continuing silently."
+                )
+            return False
         try:
-            self._current_bgm_base_vol = float(volume)
+            default_vol = self.BGM_TRACKS.get(canonical, ((canonical,), 0.40))[1]
+            base_vol = float(default_vol if volume is None else volume)
+            self._current_bgm_base_vol = base_vol
             pygame.mixer.music.load(path)
             pygame.mixer.music.set_volume(
                 max(0.0, min(1.0, self._current_bgm_base_vol * self.master_volume * self.bgm_volume))
             )
             pygame.mixer.music.play(loops=loops)
-            self.current_bgm = track_name
-            print(f"[AudioManager] Playing BGM: {path} (base_vol={volume:.2f})")
+            self.current_bgm = canonical
+            print(f"[AudioManager] Playing BGM: {path} (base_vol={base_vol:.2f})")
+            return True
         except Exception as exc:
             print(f"[AudioManager] Failed playing BGM {path}: {exc}")
+            return False
 
     def stop_bgm(self, fadeout_ms=900):
         """Smoothly fade out and stop any active BGM."""
