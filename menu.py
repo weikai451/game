@@ -3,6 +3,7 @@ import random
 import pygame
 from Settings import WIDTH, HEIGHT, get_pixel_font
 from audio_manager import get_audio
+from difficulty import DIFFICULTY_ORDER, get_difficulty_config
 
 
 class Menu:
@@ -131,13 +132,22 @@ class Menu:
 
         return None
 
-    def draw(self, screen):
+    def draw(self, screen, subtitle=None, subtitle_color=None):
         if self.fill_background:
             screen.fill((20, 20, 40))
 
-        title_y = 128 if self.sliders else 200
+        title_y = 98 if (self.sliders and subtitle) else (128 if self.sliders else 200)
         title_img = self.title_font.render(self.title, False, (255, 255, 255))
         screen.blit(title_img, title_img.get_rect(center=(WIDTH // 2, title_y)))
+
+        if subtitle:
+            scol = subtitle_color or (175, 195, 225)
+            sub_surf = self.slider_font.render(str(subtitle), False, scol)
+            sr = sub_surf.get_rect(center=(WIDTH // 2, title_y + 56))
+            pill = sr.inflate(20, 8)
+            pygame.draw.rect(screen, (12, 16, 28), pill, border_radius=4)
+            pygame.draw.rect(screen, scol, pill, 1, border_radius=4)
+            screen.blit(sub_surf, sr)
 
         audio = get_audio()
         num_sliders = len(self.sliders)
@@ -183,7 +193,7 @@ class Menu:
             hint = self.hint_font.render(
                 "LEFT/RIGHT or Drag Slider to Adjust Volume", False, (150, 170, 200)
             )
-            screen.blit(hint, hint.get_rect(center=(WIDTH // 2, 188)))
+            screen.blit(hint, hint.get_rect(center=(WIDTH // 2, 194)))
 
         # 2. Draw Standard Menu Buttons
         for i, text in enumerate(self.options):
@@ -661,12 +671,22 @@ class SaveSlotMenu:
                 bad_surf = self.slot_font.render("CORRUPTED", False, self.crimson)
                 screen.blit(bad_surf, bad_surf.get_rect(center=(card.centerx + 40, card.centery)))
             else:
-                # Area + Checkpoint
+                # Area + Checkpoint + Colored Difficulty Badge
                 area_surf = self.info_font.render(entry["area_label"], False, self.cyan if enabled else self.dim)
                 screen.blit(area_surf, (card.x + 178, card.y + 24))
+                cp_end_x = card.x + 178
                 if entry["cp_label"]:
                     cp_surf = self.small_font.render(entry["cp_label"], False, (175, 190, 215))
                     screen.blit(cp_surf, (card.x + 178, card.y + 60))
+                    cp_end_x = card.x + 178 + cp_surf.get_width() + 12
+
+                dcfg = get_difficulty_config(entry.get("difficulty", "hell"))
+                dcol = dcfg["color"]
+                d_surf = self.small_font.render(dcfg["label"], False, dcol)
+                d_rect = pygame.Rect(cp_end_x, card.y + 55, d_surf.get_width() + 12, 22)
+                pygame.draw.rect(screen, (16, 20, 34), d_rect, border_radius=3)
+                pygame.draw.rect(screen, dcol, d_rect, 1, border_radius=3)
+                screen.blit(d_surf, d_surf.get_rect(center=d_rect.center))
 
                 # Boss defeated badges
                 badge_x = card.x + 356
@@ -739,3 +759,114 @@ class SaveSlotMenu:
                 pygame.draw.rect(screen, btn_col, btn_r, 2, border_radius=3)
                 t_surf = self.info_font.render(label, False, self.white if active else self.dim)
                 screen.blit(t_surf, t_surf.get_rect(center=btn_r.center))
+
+
+class DifficultyMenu:
+    """
+    Minimalist INDIE CROSS 3-Tier Difficulty Selector (NORMAL / HARD / HELL).
+    Returns: ("SELECT", diff_id) | ("BACK", None) | None
+    """
+
+    def __init__(self):
+        self.selected = 2  # Default highlight on HELL (original 1.0x) or selectable freely
+        self.elapsed = 0.0
+        self.title_font = get_pixel_font(42)
+        self.name_font = get_pixel_font(30)
+        self.sub_font = get_pixel_font(17)
+        self.small_font = get_pixel_font(15)
+        self.white = (242, 248, 255)
+        self.dim = (118, 126, 150)
+
+    def open(self, default_diff="normal"):
+        if default_diff in DIFFICULTY_ORDER:
+            self.selected = DIFFICULTY_ORDER.index(default_diff)
+        else:
+            self.selected = 0
+
+    def update(self, dt):
+        self.elapsed += dt
+
+    def _star_points(self, cx, cy, outer_r, inner_r, rot_rad=0.0):
+        pts = []
+        for i in range(8):
+            ang = rot_rad + i * (math.pi * 0.25)
+            r = outer_r if i % 2 == 0 else inner_r
+            pts.append((int(round(cx + math.cos(ang) * r)), int(round(cy + math.sin(ang) * r))))
+        return pts
+
+    def card_rect(self, idx):
+        w, h = 640, 102
+        x = (WIDTH - w) // 2
+        y = 200 + idx * 124
+        return pygame.Rect(x, y, w, h)
+
+    def handle_event(self, event):
+        n = len(DIFFICULTY_ORDER)
+        if event.type == pygame.KEYDOWN:
+            if event.key in (pygame.K_UP, pygame.K_w):
+                self.selected = (self.selected - 1) % n
+                get_audio().play_sfx("prompt_pop")
+            elif event.key in (pygame.K_DOWN, pygame.K_s):
+                self.selected = (self.selected + 1) % n
+                get_audio().play_sfx("prompt_pop")
+            elif event.key == pygame.K_ESCAPE:
+                get_audio().play_sfx("prompt_pop")
+                return ("BACK", None)
+            elif event.key in (pygame.K_RETURN, pygame.K_SPACE):
+                get_audio().play_sfx("sheathe")
+                return ("SELECT", DIFFICULTY_ORDER[self.selected])
+        elif event.type == pygame.MOUSEMOTION:
+            for i in range(n):
+                if self.card_rect(i).collidepoint(event.pos):
+                    if self.selected != i:
+                        self.selected = i
+                        get_audio().play_sfx("prompt_pop")
+                    break
+        elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+            for i in range(n):
+                if self.card_rect(i).collidepoint(event.pos):
+                    self.selected = i
+                    get_audio().play_sfx("sheathe")
+                    return ("SELECT", DIFFICULTY_ORDER[i])
+        return None
+
+    def draw(self, screen):
+        heading = "DIFFICULTY"
+        red_s = self.title_font.render(heading, False, (230, 46, 77))
+        cyan_s = self.title_font.render(heading, False, (0, 216, 255))
+        main_s = self.title_font.render(heading, False, self.white)
+        screen.blit(red_s, red_s.get_rect(center=(WIDTH // 2 - 3, 118 + 2)))
+        screen.blit(cyan_s, cyan_s.get_rect(center=(WIDTH // 2 + 3, 118 + 2)))
+        screen.blit(main_s, main_s.get_rect(center=(WIDTH // 2, 118)))
+
+        t = self.elapsed
+        for i, diff_id in enumerate(DIFFICULTY_ORDER):
+            cfg = get_difficulty_config(diff_id)
+            col = cfg["color"]
+            card = self.card_rect(i)
+            is_sel = i == self.selected
+
+            bg = pygame.Surface((card.width, card.height), pygame.SRCALPHA)
+            bg.fill((16, 22, 38, 236) if is_sel else (10, 12, 22, 212))
+            screen.blit(bg, card.topleft)
+            pygame.draw.rect(screen, col if is_sel else (54, 62, 86), card, 3 if is_sel else 2, border_radius=4)
+
+            if is_sel:
+                star_cx = card.left - 26
+                star_cy = card.centery
+                star_r = 9.0 + 1.8 * math.sin(t * 6.0)
+                pts = self._star_points(star_cx, star_cy, star_r, 2.8, rot_rad=t * 2.2)
+                pygame.draw.polygon(screen, col, pts)
+                pygame.draw.circle(screen, self.white, (star_cx, star_cy), 2)
+
+            lbl = self.name_font.render(cfg["label"], False, col if is_sel else (185, 195, 218))
+            sub = self.sub_font.render(cfg["subtitle"], False, self.white if is_sel else self.dim)
+            screen.blit(lbl, (card.x + 32, card.y + 22))
+            screen.blit(sub, (card.x + 32, card.y + 62))
+
+        hint = self.small_font.render(
+            "[ENTER] START   [ESC] BACK",
+            False,
+            (130, 142, 168),
+        )
+        screen.blit(hint, hint.get_rect(center=(WIDTH // 2, 608)))

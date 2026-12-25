@@ -2,6 +2,7 @@ import os
 import pygame
 from Settings import GRAVITY, GROUND_Y
 from VFX import Hitbox, SlimerDeathVFX
+from difficulty import DEFAULT_DIFFICULTY, scale_hp, scale_damage
 
 
 # Global cache for sliced, trimmed, and scaled Slimer frames (left-native & right-flipped)
@@ -76,6 +77,7 @@ class Slimer(pygame.sprite.Sprite):
         patrol_range=110.0,
         max_hp=24,
         attack_damage=5,
+        difficulty_id=DEFAULT_DIFFICULTY,
     ):
         super().__init__()
         self.target = target_player
@@ -84,10 +86,11 @@ class Slimer(pygame.sprite.Sprite):
         self.spawn_y = float(ground_y)
         self.spawn_pos = (self.spawn_x, self.spawn_y)
         self.patrol_range = float(patrol_range)
+        self.difficulty_id = difficulty_id
 
-        self.max_hp = int(max_hp)
+        self.max_hp = scale_hp(max_hp, difficulty_id)
         self.hp = float(self.max_hp)
-        self.attack_damage = int(attack_damage)
+        self.attack_damage = scale_damage(attack_damage, difficulty_id)
 
         self.pos_x = float(start_x)
         self.pos_y = float(ground_y)
@@ -114,6 +117,7 @@ class Slimer(pygame.sprite.Sprite):
         self.hit_flash_timer = 0.0
         self.hit_invuln_timer = 0.0
         self.attack_cooldown = 0.0
+        self.is_dead = False
 
         self.left_frames, self.right_frames = _load_slimer_frames(scale=1.9)
         self.anim_index = 0.0
@@ -211,31 +215,53 @@ class Slimer(pygame.sprite.Sprite):
                 return True
         return False
 
-    def take_damage(self, damage=12, vfx_group=None):
-        if self.hit_invuln_timer > 0.0 or self.hp <= 0:
+    def die(self, vfx_group=None):
+        """Idempotent death handler: clears hitboxes, plays SFX/VFX once, and removes sprite."""
+        if self.is_dead:
+            if self.alive():
+                self.kill()
             return
-        self.hp = max(0.0, round(self.hp - damage, 2))
+        self.is_dead = True
+        self.hp = 0.0
+        self._clear_contact_hitbox()
+        if vfx_group is None:
+            vfx_group = self._last_vfx_group
+        from audio_manager import get_audio
+
+        get_audio().play_sfx("slime_death")
+        if vfx_group is not None:
+            vfx_group.add(
+                SlimerDeathVFX(
+                    self.hurtbox.centerx,
+                    self.hurtbox.centery,
+                    duration=0.46,
+                    scale=1.45,
+                )
+            )
+        self.kill()
+
+    def take_damage(self, damage=12, vfx_group=None, ignore_invuln=False):
+        if self.is_dead:
+            if self.alive():
+                self.kill()
+            return
+        if self.hp <= 0.0:
+            self.die(vfx_group=vfx_group)
+            return
+        if not ignore_invuln and self.hit_invuln_timer > 0.0:
+            return
+
+        dmg = max(1.0, float(damage))
+        self.hp = max(0.0, round(self.hp - dmg, 2))
         self.hit_flash_timer = 0.20
-        self.hit_invuln_timer = 0.16
+        if not ignore_invuln:
+            self.hit_invuln_timer = 0.16
 
         if vfx_group is None:
             vfx_group = self._last_vfx_group
 
         if self.hp <= 0.0:
-            self._clear_contact_hitbox()
-            from audio_manager import get_audio
-
-            get_audio().play_sfx("slime_death")
-            if vfx_group is not None:
-                vfx_group.add(
-                    SlimerDeathVFX(
-                        self.hurtbox.centerx,
-                        self.hurtbox.centery,
-                        duration=0.46,
-                        scale=1.45,
-                    )
-                )
-            self.kill()
+            self.die(vfx_group=vfx_group)
             return
 
         from audio_manager import get_audio
@@ -243,16 +269,17 @@ class Slimer(pygame.sprite.Sprite):
         get_audio().play_sfx("slime_hit")
 
         # Slight knockback & brief stun on hit (doesn't push Slimer too far so 2x Pogo stays reliable)
-        if self.target is not None:
-            push_dir = 1 if self.pos_x >= self.target.pos_x else -1
-            self.knockback_vx = push_dir * 95.0
-        self.stun_timer = max(self.stun_timer, 0.16)
-        self.state = self.STATE_STUNNED
-        self._clear_contact_hitbox()
+        if not ignore_invuln:
+            if self.target is not None:
+                push_dir = 1 if self.pos_x >= self.target.pos_x else -1
+                self.knockback_vx = push_dir * 95.0
+            self.stun_timer = max(self.stun_timer, 0.16)
+            self.state = self.STATE_STUNNED
+            self._clear_contact_hitbox()
 
-    def be_attacked(self, damage=12, vfx_group=None):
+    def be_attacked(self, damage=12, vfx_group=None, ignore_invuln=False):
         """Alias matching Boss interface for unified player attack collision resolution."""
-        self.take_damage(damage, vfx_group=vfx_group)
+        self.take_damage(damage, vfx_group=vfx_group, ignore_invuln=ignore_invuln)
 
     def on_parried(self):
         """Called when the player lands a Perfect Parry against this Slimer."""
@@ -286,18 +313,27 @@ class Slimer(pygame.sprite.Sprite):
         self.hit_flash_timer = 0.0
         self.hit_invuln_timer = 0.0
         self.attack_cooldown = 0.0
+        self.is_dead = False
         self.anim_index = 0.0
         self.image = self.left_frames[0]
         self.sync_boxes()
 
-    def update(self, dt=1 / 60, vfx_group=None, map_width=3520):
+    def update(self, dt=1 / 60, vfx_group=None, map_width=3520, raw_dt=None):
         if vfx_group is not None:
             self._last_vfx_group = vfx_group
+        if raw_dt is None:
+            raw_dt = dt
 
+        # Defensive safety check: a 0-HP Slimer can never linger alive as an unkillable zombie
+        if self.is_dead or self.hp <= 0.0:
+            self.die(vfx_group=vfx_group)
+            return
+
+        # Tick i-frames & hit-flash with raw_dt so Bullet Time never stretches Slimer i-frames
         if self.hit_flash_timer > 0.0:
-            self.hit_flash_timer = max(0.0, self.hit_flash_timer - dt)
+            self.hit_flash_timer = max(0.0, self.hit_flash_timer - raw_dt)
         if self.hit_invuln_timer > 0.0:
-            self.hit_invuln_timer = max(0.0, self.hit_invuln_timer - dt)
+            self.hit_invuln_timer = max(0.0, self.hit_invuln_timer - raw_dt)
         if self.hop_cooldown > 0.0:
             self.hop_cooldown = max(0.0, self.hop_cooldown - dt)
         if self.lunge_timer > 0.0:

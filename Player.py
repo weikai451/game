@@ -70,8 +70,9 @@ class Player(pygame.sprite.Sprite):
         self.invincible_timer = 0.0
         self.parry_cancel_timer = 0.0  # Real-time 0.10s post-parry action cancel window
         self._prev_anim_state = "idle"
-        self.sans_kr_tick_timer = 0.0  # Continuous 1-DMG KR tick interval (0.024s) for Sans attacks
+        self.sans_kr_tick_timer = 0.0  # Continuous 1-DMG KR tick interval (0.024s base) for Sans attacks
         self.kr_flash_timer = 0.0      # Purple Karma (KR) visual flash on Sans hit
+        self.difficulty_id = "hell"
 
         # Q-Key Short-Range Horizontal Dash (0.16s zero-gravity burst + dodge i-frames)
         self.is_dashing = False
@@ -849,8 +850,12 @@ class Player(pygame.sprite.Sprite):
             if self.is_drinking:
                 self.is_drinking = False
                 self.drink_timer = 0.0
-            # 40% faster continuous KR drain interval (0.04 * 0.6 = 0.024s)
-            self.sans_kr_tick_timer = 0.024
+            # Continuous KR drain interval scaled inversely with difficulty damage multiplier
+            # (HELL: 0.024s = 1.0x DPS, HARD: 0.030s = 0.8x DPS, NORMAL: 0.040s = 0.6x DPS)
+            from difficulty import get_difficulty_config
+
+            dmg_mult = max(0.1, float(get_difficulty_config(self.difficulty_id)["enemy_damage_mult"]))
+            self.sans_kr_tick_timer = round(0.024 / dmg_mult, 4)
             self.kr_flash_timer = 0.14
             dmg = max(1, int(round(hitbox.damage)))
             if not self.god_mode:

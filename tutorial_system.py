@@ -5,6 +5,7 @@ from Settings import get_pixel_font
 from VFX import BaseVFX, Hitbox, draw_floating_prompt_box
 from enemies import Slimer
 from audio_manager import get_audio
+from difficulty import DEFAULT_DIFFICULTY, scale_damage
 
 _TUTORIAL_SPRITE_CACHE = {}
 
@@ -168,9 +169,10 @@ class ParryTurret(pygame.sprite.Sprite):
     - Landing 2 Perfect Parries (or destroying it after shattering its shield) opens Gate 2!
     """
 
-    def __init__(self, target_player, x, ground_y):
+    def __init__(self, target_player, x, ground_y, difficulty_id=DEFAULT_DIFFICULTY):
         super().__init__()
         self.target = target_player
+        self.difficulty_id = difficulty_id
         self.pos_x = float(x)
         self.pos_y = float(ground_y)
         self.facing_dir = -1
@@ -257,7 +259,7 @@ class ParryTurret(pygame.sprite.Sprite):
                     x=self.pos_x - 32.0,
                     y=self.pos_y - 44.0,
                     speed=-340.0,
-                    damage=12,
+                    damage=scale_damage(12, self.difficulty_id),
                     turret=self,
                     hitbox_list=active_hitboxes,
                 )
@@ -392,10 +394,11 @@ class TestHazardSpikes:
       then smoothly retracts into the floor!
     """
 
-    def __init__(self, start_x, end_x, ground_y):
+    def __init__(self, start_x, end_x, ground_y, difficulty_id=DEFAULT_DIFFICULTY):
         self.start_x = int(start_x)
         self.end_x = int(end_x)
         self.ground_y = int(ground_y)
+        self.spike_damage = scale_damage(25, difficulty_id)
         self.triggered = False
         self.retract_ratio = 0.0  # 0.0 = extended, 1.0 = retracted
         self.rect = pygame.Rect(self.start_x, self.ground_y - 20, self.end_x - self.start_x, 20)
@@ -414,9 +417,9 @@ class TestHazardSpikes:
                 player.is_dashing = False
                 player.dash_timer = 0.0
             if not getattr(player, "god_mode", False):
-                player.player_hp = max(30, min(player.player_hp - 25, 75))
+                player.player_hp = max(30, min(player.player_hp - self.spike_damage, player.max_hp - self.spike_damage))
             else:
-                player.player_hp = min(player.player_hp, 75)
+                player.player_hp = min(player.player_hp, player.max_hp - self.spike_damage)
             player.invincible_timer = 0.45
             player.status_text = "OUCH! STAND STILL & PRESS [R] TO DRINK FLASK"
             player.status_timer = 1.8
@@ -460,8 +463,9 @@ class GuidedTutorialManager:
         self.dummy = TrainingDummy(x=1520, ground_y=640)
         self.orb_1 = PogoTargetOrb(x=1860, y=572)
         self.orb_2 = PogoTargetOrb(x=2000, y=508)
-        self.turret = ParryTurret(target_player=game.player, x=2680, ground_y=544)
-        self.test_spikes = TestHazardSpikes(start_x=2990, end_x=3294, ground_y=544)
+        diff_id = getattr(game, "difficulty", DEFAULT_DIFFICULTY)
+        self.turret = ParryTurret(target_player=game.player, x=2680, ground_y=544, difficulty_id=diff_id)
+        self.test_spikes = TestHazardSpikes(start_x=2990, end_x=3294, ground_y=544, difficulty_id=diff_id)
         self.flask_practiced = False
         self._last_flask_count = getattr(game.player, "flasks", 3)
 
@@ -473,7 +477,9 @@ class GuidedTutorialManager:
             patrol_range=95.0,
             max_hp=24,
             attack_damage=6,
+            difficulty_id=diff_id,
         )
+        self.slimer_1.spawn_id = "tutorial.tmx:slimer_0"
         self.slimer_2 = Slimer(
             target_player=game.player,
             start_x=3980,
@@ -482,7 +488,9 @@ class GuidedTutorialManager:
             patrol_range=95.0,
             max_hp=24,
             attack_damage=6,
+            difficulty_id=diff_id,
         )
+        self.slimer_2.spawn_id = "tutorial.tmx:slimer_1"
 
         # 5 Sequential Energy Gates
         self.gate1_rect = pygame.Rect(590, 440, 28, 200)

@@ -13,6 +13,7 @@ import os
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
+from difficulty import DEFAULT_DIFFICULTY, normalize_difficulty
 
 SAVE_VERSION = 1
 NUM_SLOTS = 3
@@ -104,6 +105,8 @@ def format_area_label(map_path: str) -> str:
     name = os.path.basename(str(map_path)).lower()
     if "tutorial" in name:
         return "TUTORIAL"
+    if "vestibule" in name:
+        return "VESTIBULE"
     if "main_world" in name:
         return "MAIN WORLD"
     if "sans_arena" in name:
@@ -144,13 +147,19 @@ def load_slot(slot_id: int) -> Tuple[str, Optional[Dict[str, Any]]]:
     if not _validate_slot_data(data):
         print(f"[SaveManager] WARNING: {path.name} failed schema validation; marking CORRUPTED.")
         return STATUS_CORRUPTED, None
+    # Backward compatibility: legacy saves default difficulty='hell' & miniboss_defeated=False
+    data["difficulty"] = normalize_difficulty(data.get("difficulty", DEFAULT_DIFFICULTY))
+    world = data.get("world")
+    if isinstance(world, dict) and "miniboss_defeated" not in world:
+        world["miniboss_defeated"] = False
     return STATUS_VALID, data
 
 
 def save_slot(slot_id: int, data: Dict[str, Any]) -> bool:
-    """Persist one save slot atomically with version & updated_at metadata."""
+    """Persist one save slot atomically with version, difficulty & updated_at metadata."""
     payload = dict(data)
     payload["version"] = SAVE_VERSION
+    payload["difficulty"] = normalize_difficulty(payload.get("difficulty", DEFAULT_DIFFICULTY))
     payload["updated_at"] = _now_iso()
     payload["play_time_seconds"] = round(max(0.0, float(payload.get("play_time_seconds", 0.0))), 2)
     path = slot_path(slot_id)
@@ -191,10 +200,12 @@ def list_slots() -> List[Dict[str, Any]]:
                     "slot_id": sid,
                     "status": STATUS_VALID,
                     "data": data,
+                    "difficulty": normalize_difficulty(data.get("difficulty", DEFAULT_DIFFICULTY)),
                     "area_label": format_area_label(player.get("map_path", "")),
                     "cp_label": cp_label,
                     "boss_sans": bool(bosses.get("sans", False)),
                     "boss_vergil": bool(bosses.get("vergil", False)),
+                    "miniboss_defeated": bool(world.get("miniboss_defeated", False)) if isinstance(world, dict) else False,
                     "play_time_seconds": play_secs,
                     "play_time_label": format_play_time(play_secs),
                     "updated_at": updated_at,
@@ -207,6 +218,7 @@ def list_slots() -> List[Dict[str, Any]]:
                     "slot_id": sid,
                     "status": status,
                     "data": None,
+                    "difficulty": DEFAULT_DIFFICULTY,
                     "area_label": "",
                     "cp_label": "",
                     "boss_sans": False,

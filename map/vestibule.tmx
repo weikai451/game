@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<map version="1.10" tiledversion="1.12.2" orientation="orthogonal" renderorder="right-down" width="144" height="48" tilewidth="16" tileheight="16" infinite="0" nextlayerid="4" nextobjectid="12">
+ <objectgroup id="2" name="Collisions">
+  <!-- Outer Solid Walls, Ceiling & Continuous Stone Floor (y=640) -->
+  <object id="1" x="0" y="0" width="48" height="768"/>
+  <object id="2" x="2256" y="0" width="48" height="768"/>
+  <object id="3" x="0" y="0" width="2304" height="64"/>
+  <object id="4" x="0" y="640" width="2304" height="128"/>
+  <!-- 2 Low One-Way Tactical Platforms inside Miniboss Arena (y=536, delta_y=104px) -->
+  <object id="5" x="760" y="536" width="224" height="16">
+   <properties>
+    <property name="one_way" type="bool" value="true"/>
+   </properties>
+  </object>
+  <object id="6" x="1380" y="536" width="224" height="16">
+   <properties>
+    <property name="one_way" type="bool" value="true"/>
+   </properties>
+  </object>
+  <!-- Exit Portal to Judgement Hall / Main World (unlocked after Miniboss defeat) -->
+  <object id="7" name="Judgement Hall Gate" x="2080" y="528" width="80" height="112">
+   <properties>
+    <property name="spawn_x" type="int" value="100"/>
+    <property name="spawn_y" type="int" value="1887"/>
+    <property name="target" value="main_world.tmx"/>
+   </properties>
+  </object>
+ </objectgroup>
+ <objectgroup id="3" name="checkpoints">
+  <!-- Safe Pre-Arena Checkpoint west of Left Barrier (x=540) -->
+  <object id="10" name="Vestibule Shrine" x="312" y="544" width="56" height="96">
+   <properties>
+    <property name="order" type="int" value="1"/>
+   </properties>
+  </object>
+ </objectgroup>
+</map>

@@ -29,8 +29,9 @@ from transition_system import (
     change_map,
 )
 from checkpoint import load_checkpoints, Checkpoint
-from menu import Menu, MainMenu, SaveSlotMenu
+from menu import Menu, MainMenu, SaveSlotMenu, DifficultyMenu
 import save_manager
+from difficulty import DEFAULT_DIFFICULTY, normalize_difficulty, get_difficulty_config
 from tutorial_system import GuidedTutorialManager
 from dialogue_system import DialogueBox
 from npc import NPC
@@ -43,6 +44,13 @@ from charms import (
     CharmSlashWaveVFX,
     get_karma_params,
     get_yamato_params,
+    on_miniboss_defeated,
+)
+from miniboss import (
+    MINIBOSS_PROTOTYPE,
+    MINIBOSS_PROTOTYPE_ORDER,
+    create_miniboss,
+    normalize_miniboss_prototype,
 )
 from inventory_ui import InventoryUI
 import Player
@@ -71,6 +79,15 @@ from VFX import (
 
 MAIN_WORLD_PATH = "map/main_world.tmx"
 TUTORIAL_PATH = "map/tutorial.tmx"
+VESTIBULE_PATH = "map/vestibule.tmx"
+VESTIBULE_SPAWN = (180.0, 440.0)
+VESTIBULE_ARENA_LEFT_X = 540.0
+VESTIBULE_ARENA_RIGHT_X = 1860.0
+VESTIBULE_ARENA_INNER_LEFT = 568.0
+VESTIBULE_TRIGGER_X = 720.0
+VESTIBULE_CEILING_Y = 64
+VESTIBULE_FLOOR_Y = 640
+VESTIBULE_BARRIER_W = 28
 # After the Judgement Hall talk, the Sans fight takes place in this dedicated arena map
 SANS_ARENA_PATH = "map/sans_arena.tmx"
 SANS_ARENA_SPAWN_X = 280.0
@@ -150,6 +167,8 @@ class Game:
         except Exception:
             self.outpost_background = self.sans_background
 
+        self.vestibule_background = self._build_vestibule_background()
+
         # Dedicated World Surface for 1.15x Camera Zoom-in (decoupled from top-layer HUD)
         self.world_surface = pygame.Surface((WIDTH, HEIGHT))
 
@@ -183,6 +202,10 @@ class Game:
         )
         self.in_menu_settings = False
         self.in_menu_slots = False
+        self.in_menu_difficulty = False
+        self.pending_new_slot_id = 1
+        self.difficulty = DEFAULT_DIFFICULTY
+        self.difficulty_menu = DifficultyMenu()
         self.save_panel_open = False
         self.pending_save_checkpoint = None
         self.save_slot_menu = SaveSlotMenu()
@@ -269,6 +292,11 @@ class Game:
         self.outpost_barrier_rect = None
         self.judgement_hall_lock_rect = None
         self.judgement_hall_right_lock_rect = None
+        self.vestibule_left_lock_rect = None
+        self.vestibule_right_lock_rect = None
+        self.miniboss_defeated = False
+        self.miniboss_encounter_started = False
+        self.active_miniboss_prototype = normalize_miniboss_prototype(MINIBOSS_PROTOTYPE)
         self.sans_encounter_started = False
         self.sans_bgm_pending = False
         self.saved_cleared_enemies = {}
@@ -414,6 +442,69 @@ class Game:
             and getattr(self.boss, "state", "") == "INTRO"
         )
 
+    def _build_vestibule_background(self):
+        """
+        Pre-bake a crisp pixel-art transitional background for Sanctum Vestibule:
+        dark slate crypt on the left gradually warming toward faint amber-gold gothic arches on the right.
+        """
+        surf = pygame.Surface((WIDTH, HEIGHT))
+        # Horizontal dark-slate -> faint warm-amber stone gradient (coarse pixel bands)
+        for bx in range(0, WIDTH, 16):
+            t = bx / max(1, WIDTH - 16)
+            r = int(16 + 34 * t)
+            g = int(18 + 22 * t)
+            b = int(28 + 2 * t)
+            pygame.draw.rect(surf, (r, g, b), (bx, 0, 16, HEIGHT))
+
+        # Subtle background stone masonry seams
+        for y in range(64, HEIGHT, 32):
+            pygame.draw.line(surf, (12, 12, 18), (0, y), (WIDTH, y), 1)
+            row_off = 24 if (y // 32) % 2 else 0
+            for x in range(row_off, WIDTH, 48):
+                pygame.draw.line(surf, (12, 12, 18), (x, y), (x, y + 32), 1)
+
+        # Tall recessed gothic arches & pillars warming from left to right
+        arch_xs = (140, 420, 700, 980, 1200)
+        for i, ax in enumerate(arch_xs):
+            warmth = i / max(1, len(arch_xs) - 1)
+            win_w, win_h = 112, 340
+            win_top = 150
+            wx = ax - win_w // 2
+            # Recessed gothic window glow
+            glow_col = (
+                int(32 + 125 * warmth),
+                int(36 + 88 * warmth),
+                int(56 + 18 * warmth),
+            )
+            pygame.draw.rect(surf, glow_col, (wx, win_top + 48, win_w, win_h - 48))
+            pygame.draw.ellipse(surf, glow_col, (wx, win_top, win_w, 96))
+            # Dark stone tracery bars
+            pygame.draw.rect(surf, (20, 20, 28), (ax - 3, win_top + 8, 6, win_h - 8))
+            for my in (win_top + 96, win_top + 190, win_top + 280):
+                pygame.draw.line(surf, (20, 20, 28), (wx, my), (wx + win_w, my), 4)
+            # Soft diagonal warm light beam on the eastern arches
+            if warmth >= 0.45:
+                beam = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
+                alpha = int(22 + 30 * warmth)
+                pts = [
+                    (wx + 8, win_top + 60),
+                    (wx + win_w - 8, win_top + 60),
+                    (wx + win_w + 90, HEIGHT),
+                    (wx - 20, HEIGHT),
+                ]
+                pygame.draw.polygon(beam, (245, 195, 90, alpha), pts)
+                surf.blit(beam, (0, 0))
+            # Stone framing columns between arches
+            col_x = ax + 115
+            pygame.draw.rect(surf, (28, 26, 36), (col_x, 64, 46, HEIGHT - 64))
+            pygame.draw.rect(surf, (62, 54, 52), (col_x + 4, 64, 8, HEIGHT - 64))
+            pygame.draw.rect(surf, (14, 14, 20), (col_x, 64, 46, HEIGHT - 64), 2)
+
+        return surf
+
+    def is_vestibule(self):
+        return "vestibule" in self.map_name()
+
     def is_main_world(self):
         return "main_world" in self.map_name()
 
@@ -428,6 +519,12 @@ class Game:
             return bool(
                 self.tutorial_manager is not None
                 and getattr(self.tutorial_manager, "gate5_open", False)
+            )
+        if self.is_vestibule():
+            return self.miniboss_defeated or (
+                self.miniboss_encounter_started
+                and self.boss is not None
+                and (getattr(self.boss, "is_dead", False) or not self.boss.alive())
             )
         if self.is_main_world():
             return self.boss_defeated.get("sans", False) or (
@@ -486,6 +583,7 @@ class Game:
 
         has_enemies = bool(
             self.is_tutorial
+            or self.is_vestibule()
             or self.is_main_world()
             or self.is_boss_arena()
         )
@@ -552,6 +650,7 @@ class Game:
             start_x=start_x,
             ground_y=floor_y,
             game_map=self.game_map,
+            difficulty_id=self.difficulty,
         )
         self._rebuild_sprite_groups()
         if self.hud is not None:
@@ -650,6 +749,7 @@ class Game:
                 ground_y=floor_y,
                 game_map=self.game_map,
                 patrol_range=patrol_range,
+                difficulty_id=self.difficulty,
             )
             mob.spawn_id = spawn_id
             self.regular_enemies.add(mob)
@@ -690,6 +790,7 @@ class Game:
                     self.boss is not None
                     and isinstance(self.boss, Sans)
                     and self.boss.alive()
+                    and getattr(self.boss, "difficulty_id", None) == self.difficulty
                 ):
                     self.boss.game_map = self.game_map
                     self.boss.spawn_x = float(boss_x)
@@ -711,6 +812,7 @@ class Game:
                     self.boss is not None
                     and isinstance(self.boss, Vergil)
                     and self.boss.alive()
+                    and getattr(self.boss, "difficulty_id", None) == self.difficulty
                 ):
                     self.boss.game_map = self.game_map
                     self.boss.spawn_x = float(boss_x)
@@ -718,6 +820,16 @@ class Game:
                     self.boss.reset()
                 else:
                     self.spawn_boss(boss_cls=Vergil, floor_y=floor_y, start_x=boss_x)
+        elif self.is_vestibule():
+            if not self.miniboss_defeated:
+                self.miniboss_encounter_started = False
+                self._unlock_vestibule_left_barrier()
+                self._lock_vestibule_right_barrier()
+                self._spawn_vestibule_miniboss()
+            else:
+                self._unlock_vestibule_left_barrier()
+                self._unlock_vestibule_right_barrier(play_fx=False)
+                self.boss = None
         elif self.is_main_world():
             # Reset Judgement Hall encounter cleanly if player died before defeating Sans
             if not self.boss_defeated.get("sans", False):
@@ -828,6 +940,131 @@ class Game:
         )
         surface.blit(panel, screen_rect.topleft)
 
+    def _lock_vestibule_left_barrier(self):
+        if self.game_map is None:
+            return
+        if self.vestibule_left_lock_rect is None:
+            self.vestibule_left_lock_rect = pygame.Rect(
+                int(VESTIBULE_ARENA_LEFT_X),
+                int(VESTIBULE_CEILING_Y),
+                int(VESTIBULE_BARRIER_W),
+                int(VESTIBULE_FLOOR_Y - VESTIBULE_CEILING_Y),
+            )
+        if self.vestibule_left_lock_rect not in self.game_map.collisions:
+            self.game_map.collisions.append(self.vestibule_left_lock_rect)
+
+    def _unlock_vestibule_left_barrier(self):
+        if (
+            self.game_map is not None
+            and self.vestibule_left_lock_rect is not None
+            and self.vestibule_left_lock_rect in self.game_map.collisions
+        ):
+            self.game_map.collisions.remove(self.vestibule_left_lock_rect)
+        self.vestibule_left_lock_rect = None
+
+    def _lock_vestibule_right_barrier(self):
+        if self.game_map is None:
+            return
+        if self.vestibule_right_lock_rect is None:
+            self.vestibule_right_lock_rect = pygame.Rect(
+                int(VESTIBULE_ARENA_RIGHT_X),
+                int(VESTIBULE_CEILING_Y),
+                int(VESTIBULE_BARRIER_W),
+                int(VESTIBULE_FLOOR_Y - VESTIBULE_CEILING_Y),
+            )
+        if self.vestibule_right_lock_rect not in self.game_map.collisions:
+            self.game_map.collisions.append(self.vestibule_right_lock_rect)
+
+    def _unlock_vestibule_right_barrier(self, play_fx=False):
+        had_barrier = self.vestibule_right_lock_rect is not None
+        if (
+            self.game_map is not None
+            and self.vestibule_right_lock_rect is not None
+            and self.vestibule_right_lock_rect in self.game_map.collisions
+        ):
+            self.game_map.collisions.remove(self.vestibule_right_lock_rect)
+        self.vestibule_right_lock_rect = None
+        if play_fx and had_barrier:
+            if self.vfx_group is not None:
+                self.vfx_group.add(
+                    PortalTeleportVFX(
+                        int(VESTIBULE_ARENA_RIGHT_X + VESTIBULE_BARRIER_W * 0.5),
+                        int(VESTIBULE_FLOOR_Y),
+                        duration=0.75,
+                        mode="arrive",
+                    )
+                )
+            self.audio.play_sfx("level_clear")
+
+    def _spawn_miniboss_minion(self, sx, ground_y):
+        """Callback used by GildedSlimeKing at 50% HP to summon regular Slimers."""
+        floor_y = self.get_floor_y_at(sx, default=int(ground_y))
+        mob = Slimer(
+            self.player,
+            start_x=sx,
+            ground_y=floor_y,
+            game_map=self.game_map,
+            patrol_range=110.0,
+            difficulty_id=self.difficulty,
+        )
+        mob.spawn_id = f"vestibule.tmx:minion_{int(round(sx))}_{len(self.regular_enemies)}"
+        self.regular_enemies.add(mob)
+        self.enemies.add(mob)
+        self.all_sprites.add(mob)
+        return mob
+
+    def _spawn_vestibule_miniboss(self, prototype_id=None):
+        """Spawn the active Sanctum Vestibule Miniboss prototype (dormant until trigger line)."""
+        if prototype_id is not None:
+            self.active_miniboss_prototype = normalize_miniboss_prototype(prototype_id)
+        boss_x = 1460.0
+        floor_y = self.get_floor_y_at(boss_x, default=VESTIBULE_FLOOR_Y)
+        self.boss = create_miniboss(
+            prototype_id=self.active_miniboss_prototype,
+            target_player=self.player,
+            start_x=boss_x,
+            ground_y=floor_y,
+            game_map=self.game_map,
+            difficulty_id=self.difficulty,
+            arena_bounds=(VESTIBULE_ARENA_INNER_LEFT, VESTIBULE_ARENA_RIGHT_X),
+            spawn_minion_cb=self._spawn_miniboss_minion,
+        )
+        self._rebuild_sprite_groups()
+        if self.hud is not None:
+            self.hud.boss = self.boss
+            self.hud.boss_display_hp = float(self.boss.boss_health)
+
+    def _cycle_miniboss_prototype(self):
+        """DEBUG_MODE [F2] helper inside vestibule.tmx: cycle prototype & reset fight for quick playtesting."""
+        if not self.is_vestibule():
+            return
+        idx = (
+            MINIBOSS_PROTOTYPE_ORDER.index(self.active_miniboss_prototype) + 1
+        ) % len(MINIBOSS_PROTOTYPE_ORDER)
+        self.active_miniboss_prototype = MINIBOSS_PROTOTYPE_ORDER[idx]
+        self.miniboss_defeated = False
+        self.miniboss_encounter_started = False
+        self.stage_cleared = False
+        self.level_cleared = False
+        self.portal_unlock_banner_timer = 0.0
+        self.cleared_stages.pop(self.map_name(), None)
+        for mob in list(self.regular_enemies):
+            if hasattr(mob, "_clear_contact_hitbox"):
+                mob._clear_contact_hitbox()
+            mob.kill()
+        self.regular_enemies.empty()
+        self.active_hitboxes.clear()
+        self._unlock_vestibule_left_barrier()
+        self._lock_vestibule_right_barrier()
+        for t in self.triggers:
+            t.unlocked = False
+        self._spawn_vestibule_miniboss(self.active_miniboss_prototype)
+        if self.player.pos_x >= VESTIBULE_TRIGGER_X and not self.player.is_flying:
+            self.miniboss_encounter_started = True
+            self._lock_vestibule_left_barrier()
+            self.boss.activate_encounter()
+        print(f"[DEBUG] Switched Miniboss Prototype -> '{self.active_miniboss_prototype}' ({self.boss.boss_name})")
+
     def _spawn_peaceful_judgement_sans(self):
         """Spawn Sans waiting inside Judgement Hall (x=3080) for the automatic trigger."""
         boss_x = 3080.0
@@ -877,6 +1114,17 @@ class Game:
         player_rect = getattr(self.player, "collision_rect", self.player.rect)
         cam_x, cam_y = self.game_map.get_camera_offset(player_rect, WIDTH, HEIGHT)
         if (
+            self.is_vestibule()
+            and self.miniboss_encounter_started
+            and not self.miniboss_defeated
+        ):
+            min_cam_x = int(VESTIBULE_ARENA_LEFT_X)
+            max_arena_cam_x = max(
+                min_cam_x,
+                int(VESTIBULE_ARENA_RIGHT_X + VESTIBULE_BARRIER_W - WIDTH),
+            )
+            cam_x = max(min_cam_x, min(max_arena_cam_x, cam_x))
+        elif (
             self.is_main_world()
             and self.sans_encounter_started
             and not self.boss_defeated.get("sans", False)
@@ -1000,6 +1248,20 @@ class Game:
                 self.level_cleared = True
                 self.stage_cleared = True
                 self._rebuild_sprite_groups()
+        elif self.is_vestibule():
+            # Connector Stage: Sanctum Vestibule (between Tutorial & Judgement Hall)
+            self.boss = None
+            self.regular_enemies.empty()
+            self.miniboss_encounter_started = False
+            self.vestibule_left_lock_rect = None
+            self.vestibule_right_lock_rect = None
+            if self.miniboss_defeated:
+                self.level_cleared = True
+                self.stage_cleared = True
+                self._rebuild_sprite_groups()
+            else:
+                self._lock_vestibule_right_barrier()
+                self._spawn_vestibule_miniboss()
         elif self.is_main_world():
             # Seamless Stage 1: Golden Antechamber / Slime Outpost -> Judgement Hall / Sans (x=2120..3580)
             self.boss = None
@@ -1080,6 +1342,12 @@ class Game:
         if not self.player.on_ground:
             return False
         if (
+            self.is_vestibule()
+            and self.miniboss_encounter_started
+            and not self.miniboss_defeated
+        ):
+            return False
+        if (
             self.is_main_world()
             and self.sans_encounter_started
             and not self.boss_defeated.get("sans", False)
@@ -1144,6 +1412,8 @@ class Game:
             self.active_checkpoint = None
             self.main_boss_defeated = False
             self.outpost_cleared = False
+            self.miniboss_defeated = False
+            self.miniboss_encounter_started = False
             self.sans_encounter_started = False
             self.sans_bgm_pending = False
             self.saved_cleared_enemies = {}
@@ -1182,6 +1452,7 @@ class Game:
             apply_saved_upgrades(self.player, self.shop_purchases)
         self.shop.close()
         self.player.god_mode = self.debug_mode
+        self.player.difficulty_id = self.difficulty
         self.player.disable_fly()
         self.player.game_map = self.game_map
         self.player.pos_y = float(spawn_y)
@@ -1279,6 +1550,7 @@ class Game:
             self._backfill_defeated_boss_charms()
             self.player.max_hp = 100
             self.player.max_flasks = 3
+            self.player.difficulty_id = self.difficulty
             apply_saved_upgrades(self.player, self.shop_purchases)
             self.player.ground_y = float(self.get_floor_y_at(sx, default=int(sy)))
             self.player.disable_fly()
@@ -1621,6 +1893,7 @@ class Game:
             k: sorted(list(v)) for k, v in self.saved_cleared_enemies.items()
         }
         return {
+            "difficulty": normalize_difficulty(self.difficulty),
             "play_time_seconds": float(self.play_time_seconds),
             "player": {
                 "map_path": self.current_map_path,
@@ -1643,6 +1916,7 @@ class Game:
                     str(k): int(v) for k, v in self.shop_purchases.items()
                 },
                 "outpost_cleared": bool(self.outpost_cleared),
+                "miniboss_defeated": bool(self.miniboss_defeated),
                 "boss_defeated": {
                     "sans": bool(self.boss_defeated.get("sans", False)),
                     "vergil": bool(self.boss_defeated.get("vergil", False)),
@@ -1674,6 +1948,7 @@ class Game:
         )
 
         self.outpost_cleared = bool(world_data.get("outpost_cleared", False))
+        self.miniboss_defeated = bool(world_data.get("miniboss_defeated", False))
         bosses = world_data.get("boss_defeated", {})
         self.boss_defeated = {
             "sans": bool(bosses.get("sans", False)) if isinstance(bosses, dict) else False,
@@ -1684,6 +1959,7 @@ class Game:
             {str(k): bool(v) for k, v in raw_stages.items()} if isinstance(raw_stages, dict) else {}
         )
         self.main_boss_defeated = bool(world_data.get("main_boss_defeated", False))
+        self.difficulty = normalize_difficulty(save_data.get("difficulty", DEFAULT_DIFFICULTY))
         self.play_time_seconds = float(save_data.get("play_time_seconds", 0.0))
 
         map_path = str(player_data.get("map_path", MAIN_WORLD_PATH))
@@ -1814,18 +2090,23 @@ class Game:
             k_dmg = float(getattr(enemy, "_karma_damage", 2.0))
             if k_tick <= 0.0:
                 enemy._karma_tick = k_interval
-                # Apply DoT directly to HP without triggering Boss dodge stamina drain
+                # Apply DoT safely without triggering Boss dodge stamina drain or 0-HP zombie bugs
                 if hasattr(enemy, "hp") and enemy.hp > 0:
                     # Respect lethal check for Sans (only kill once stamina is 0)
                     if isinstance(enemy, Sans) and getattr(enemy, "stamina", 0) > 0:
                         pass
+                    elif isinstance(enemy, Slimer):
+                        # Route through Slimer.take_damage(ignore_invuln=True) so hp<=0 cleanly calls die()!
+                        enemy.take_damage(k_dmg, vfx_group=self.vfx_group, ignore_invuln=True)
                     else:
                         enemy.hp = max(0.0, round(enemy.hp - k_dmg, 2))
                         if enemy.hp <= 0.0:
                             if hasattr(enemy, "begin_death_sequence"):
                                 enemy.begin_death_sequence()
-                            elif hasattr(enemy, "take_damage"):
-                                enemy.take_damage(k_dmg)
+                            elif hasattr(enemy, "die"):
+                                enemy.die(vfx_group=self.vfx_group)
+                            else:
+                                enemy.kill()
                 # Spawn violet-blue pixel KARMA particles on enemy body
                 hb = getattr(enemy, "hurtbox", enemy.rect)
                 for _ in range(3):
@@ -1932,17 +2213,22 @@ class Game:
         self.menu_fade_action = None
         self.in_menu_settings = False
         self.in_menu_slots = False
+        self.in_menu_difficulty = False
         if isinstance(action, tuple):
-            kind, slot_id = action
+            kind = action[0]
             if kind == "NEW_SLOT":
+                slot_id = int(action[1])
+                diff_id = normalize_difficulty(action[2] if len(action) >= 3 else DEFAULT_DIFFICULTY)
                 save_manager.delete_slot(slot_id)
                 self._refresh_slots_cache()
-                self.active_slot_id = int(slot_id)
+                self.active_slot_id = slot_id
+                self.difficulty = diff_id
                 self.play_time_seconds = 0.0
                 self.new_game(map_path=TUTORIAL_PATH, is_tutorial=True)
                 self.state = State.PLAYING
                 return
             if kind == "LOAD_SLOT":
+                slot_id = int(action[1])
                 status, data = save_manager.load_slot(slot_id)
                 if status == save_manager.STATUS_VALID and data is not None:
                     self._restore_from_save(slot_id, data)
@@ -1984,6 +2270,15 @@ class Game:
                         s_choice = self.settings_menu.handle_event(event)
                         if s_choice == "BACK":
                             self.in_menu_settings = False
+                elif self.in_menu_difficulty:
+                    res = self.difficulty_menu.handle_event(event)
+                    if res is not None:
+                        kind, diff_id = res
+                        if kind == "BACK":
+                            self.in_menu_difficulty = False
+                            self.in_menu_slots = True
+                        elif kind == "SELECT":
+                            self._start_menu_fade(("NEW_SLOT", self.pending_new_slot_id, diff_id))
                 elif self.in_menu_slots:
                     res = self.save_slot_menu.handle_event(event, self._slots_cache)
                     if res is not None:
@@ -1995,7 +2290,10 @@ class Game:
                             self._refresh_slots_cache()
                         elif kind == "SELECT":
                             if self.save_slot_menu.mode == "NEW":
-                                self._start_menu_fade(("NEW_SLOT", sid))
+                                self.pending_new_slot_id = int(sid)
+                                self.in_menu_slots = False
+                                self.in_menu_difficulty = True
+                                self.difficulty_menu.open(default_diff="normal")
                             else:
                                 self._start_menu_fade(("LOAD_SLOT", sid))
                 else:
@@ -2085,6 +2383,7 @@ class Game:
                         self.audio.stop_bgm(fadeout_ms=600)
                         self.in_menu_settings = False
                         self.in_menu_slots = False
+                        self.in_menu_difficulty = False
                         self.save_panel_open = False
                         self._refresh_slots_cache()
                         self.state = State.MENU
@@ -2164,11 +2463,22 @@ class Game:
                         self.inventory_ui.open()
                         continue
 
+                    # Debug-only [F2] Miniboss Prototype switcher inside Sanctum Vestibule
+                    if (
+                        self.debug_mode
+                        and event.key == pygame.K_F2
+                        and self.is_vestibule()
+                        and not self.isTransitioning
+                    ):
+                        self._cycle_miniboss_prototype()
+
                     # Debug shortcut: press K to defeat active Boss/enemies
                     if self.debug_mode and event.key == pygame.K_k:
                         for enemy in list(self.enemies):
                             if hasattr(enemy, "boss_health"):
                                 enemy.boss_health = 0
+                            if hasattr(enemy, "hp"):
+                                enemy.hp = 0.0
                             if hasattr(enemy, "is_dead"):
                                 enemy.is_dead = True
                             if hasattr(enemy, "clear_owned_attacks"):
@@ -2280,13 +2590,20 @@ class Game:
 
             if hb.owner == "player":
                 for enemy in list(self.enemies):
-                    if getattr(enemy, "waiting_for_dialogue", False) or getattr(enemy, "state", "") == "DYING":
+                    if (
+                        getattr(enemy, "waiting_for_dialogue", False)
+                        or getattr(enemy, "dormant", False)
+                        or getattr(enemy, "is_dead", False)
+                        or getattr(enemy, "state", "") == "DYING"
+                    ):
                         continue
                     if (
                         enemy.alive()
                         and hb.can_hit(enemy)
                         and hb.rect.colliderect(enemy.hurtbox)
                     ):
+                        if getattr(enemy, "hit_invuln_timer", 0.0) > 0.0 and getattr(enemy, "stamina", 0) <= 0:
+                            continue
                         hb.register_hit(enemy)
                         prev_stamina = getattr(enemy, "stamina", 0)
                         enemy.be_attacked(hb.damage)
@@ -2361,7 +2678,10 @@ class Game:
                         )
                         focus_y = self.player.hurtbox.centery
                         self.trigger_bullet_time(focus_x=focus_x, focus_y=focus_y)
-                        if attacker.alive() and hasattr(attacker, "on_parried"):
+                        vfx_owner = getattr(hb, "vfx_owner", None)
+                        if vfx_owner is not None and hasattr(vfx_owner, "reflect"):
+                            vfx_owner.reflect()
+                        elif attacker.alive() and hasattr(attacker, "on_parried"):
                             attacker.on_parried()
 
     def start_tutorial_rift_cutscene(self):
@@ -2460,10 +2780,10 @@ class Game:
                 self.screen_shake_intensity = 7.0
                 self.audio.play_sfx("portal_warp")
 
-                spawn_x, spawn_y = MAIN_WORLD_SPAWN
+                spawn_x, spawn_y = VESTIBULE_SPAWN
                 target_trigger = MapTrigger(
                     rect=(0, 0, 0, 0),
-                    target_map=MAIN_WORLD_PATH,
+                    target_map=VESTIBULE_PATH,
                     spawn_pos=(spawn_x, spawn_y),
                 )
                 change_map(self, target_trigger, GameMap)
@@ -2552,6 +2872,8 @@ class Game:
             self.main_menu.update(raw_dt)
             if self.in_menu_slots:
                 self.save_slot_menu.update(raw_dt)
+            if self.in_menu_difficulty:
+                self.difficulty_menu.update(raw_dt)
             if self.menu_fade_active:
                 self.menu_fade_alpha = min(255.0, self.menu_fade_alpha + (255.0 / 0.42) * raw_dt)
                 if self.menu_fade_alpha >= 255.0:
@@ -2728,6 +3050,7 @@ class Game:
                     dt=scaled_dt,
                     vfx_group=self.vfx_group,
                     map_width=self.game_map.width,
+                    raw_dt=raw_dt,
                 )
 
         # Coin drops: regular enemies alive last frame whose hp has now hit 0
@@ -2742,6 +3065,27 @@ class Game:
             ):
                 self.start_tutorial_rift_cutscene()
                 return
+
+        # Sanctum Vestibule Connector Stage: trigger line lock & arena clamping
+        if self.is_vestibule() and not self.miniboss_defeated:
+            if (
+                not self.miniboss_encounter_started
+                and not self.player.is_flying
+                and self.player.pos_x >= VESTIBULE_TRIGGER_X
+            ):
+                self.miniboss_encounter_started = True
+                self._lock_vestibule_left_barrier()
+                self._lock_vestibule_right_barrier()
+                if self.boss is not None and hasattr(self.boss, "activate_encounter"):
+                    self.boss.activate_encounter()
+            if self.miniboss_encounter_started and not self.player.is_flying:
+                clamped_px = max(
+                    VESTIBULE_ARENA_INNER_LEFT + 20.0,
+                    min(VESTIBULE_ARENA_RIGHT_X - 20.0, float(self.player.pos_x)),
+                )
+                if clamped_px != self.player.pos_x:
+                    self.player.pos_x = clamped_px
+                    self.player.sync_boxes()
 
         # Seamless Main World Progression: Outpost Cleared flag, battle BGM cue & arena player clamp
         if self.is_main_world():
@@ -2778,7 +3122,12 @@ class Game:
             dropped_charm = False
             drop_x = self.boss.pos_x if self.boss is not None else self.player.pos_x
             drop_y = self.boss.pos_y if self.boss is not None else self.player.pos_y
-            if self.is_sans_arena() or (self.is_main_world() and self.sans_encounter_started):
+            if self.is_vestibule():
+                self.miniboss_defeated = True
+                self._unlock_vestibule_left_barrier()
+                self._unlock_vestibule_right_barrier(play_fx=True)
+                on_miniboss_defeated(self, self.boss)
+            elif self.is_sans_arena() or (self.is_main_world() and self.sans_encounter_started):
                 self.boss_defeated["sans"] = True
                 self._unlock_judgement_left_barrier()
                 self._unlock_judgement_right_barrier(play_fx=self.is_main_world())
@@ -2844,6 +3193,9 @@ class Game:
             if self.in_menu_settings:
                 self.main_menu.draw_void_background(self.screen)
                 self.settings_menu.draw(self.screen)
+            elif self.in_menu_difficulty:
+                self.main_menu.draw_void_background(self.screen)
+                self.difficulty_menu.draw(self.screen)
             elif self.in_menu_slots:
                 self.main_menu.draw_void_background(self.screen)
                 self.save_slot_menu.draw(self.screen, self._slots_cache, overlay_only=False)
@@ -2877,6 +3229,8 @@ class Game:
 
             if self.is_sans_arena():
                 self.world_surface.blit(self.sans_background, (shake_dx, shake_dy))
+            elif self.is_vestibule():
+                self.world_surface.blit(self.vestibule_background, (shake_dx, shake_dy))
             elif self.is_main_world():
                 # Smooth golden-amber background cross-fade: Antechamber Outpost -> Bright Judgement Hall!
                 self.world_surface.blit(self.outpost_background, (shake_dx, shake_dy))
@@ -2900,10 +3254,13 @@ class Game:
                     self.world_surface, self.camera_x, self.camera_y
                 )
 
-            # 1b. Draw Judgement Hall Boss Arena energy barriers (left entry & right exit seals)
+            # 1b. Draw Judgement Hall & Sanctum Vestibule energy barriers (left entry & right exit seals)
             if self.is_main_world():
                 self._draw_energy_barrier(self.world_surface, self.judgement_hall_lock_rect)
                 self._draw_energy_barrier(self.world_surface, self.judgement_hall_right_lock_rect)
+            elif self.is_vestibule():
+                self._draw_energy_barrier(self.world_surface, self.vestibule_left_lock_rect)
+                self._draw_energy_barrier(self.world_surface, self.vestibule_right_lock_rect)
 
             # 2. Draw Checkpoints & Portals (with floating '[E] Save & Heal' / '[E] Enter Portal' prompts)
             for cp in self.checkpoints:
@@ -3171,8 +3528,9 @@ class Game:
                 boss_ground = (
                     getattr(self.boss, "on_ground", "-") if self.boss else "-"
                 )
+                proto_str = f" | Proto: {self.active_miniboss_prototype} [F2]" if self.is_vestibule() else ""
                 pos_info = (
-                    f"[{mode_str}] Map: {map_name} | "
+                    f"[{mode_str}] Map: {map_name} | Diff: {self.difficulty.upper()}{proto_str} | "
                     f"Player: ({int(self.player.pos_x)}, {int(self.player.pos_y)}) Grounded={self.player.on_ground} | "
                     f"Boss Grounded={boss_ground} | CP: {cp_str} | K: Kill Boss"
                 )
@@ -3241,7 +3599,7 @@ class Game:
                         (180, 235, 255),
                         (WIDTH // 2, HEIGHT // 2 + 12),
                     )
-                else:
+                elif self.is_vestibule():
                     self.hud.draw_text(
                         self.screen,
                         f"VICTORY! {boss_label} DEFEATED",
@@ -3249,6 +3607,14 @@ class Game:
                         (255, 215, 80),
                         (WIDTH // 2, HEIGHT // 2 - 48),
                     )
+                    self.hud.draw_text(
+                        self.screen,
+                        "Seal Broken! Enter the Right Portal to Judgement Hall",
+                        self.hud.font_small,
+                        (180, 235, 255),
+                        (WIDTH // 2, HEIGHT // 2 + 12),
+                    )
+                else:
                     self.hud.draw_text(
                         self.screen,
                         "Enter the Portal to return to Stage 1",
@@ -3259,7 +3625,12 @@ class Game:
 
             if self.state == State.PAUSED:
                 self.screen.blit(self.pause_overlay, (0, 0))
-                self.pause_menu.draw(self.screen)
+                dcfg = get_difficulty_config(self.difficulty)
+                self.pause_menu.draw(
+                    self.screen,
+                    subtitle=f"DIFFICULTY: {dcfg['label']}",
+                    subtitle_color=dcfg["color"],
+                )
 
         elif self.state == State.GAME_OVER:
             self.screen.fill((80, 20, 20))

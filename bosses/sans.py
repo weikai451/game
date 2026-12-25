@@ -13,6 +13,13 @@ from VFX import (
 )
 from audio_manager import get_audio
 from bosses.base_boss import BaseBoss, BossState, AttackPhase
+from difficulty import (
+    DEFAULT_DIFFICULTY,
+    normalize_difficulty,
+    get_difficulty_config,
+    scale_hp,
+    resolve_boss_phases,
+)
 
 
 class Sans(BaseBoss):
@@ -24,7 +31,14 @@ class Sans(BaseBoss):
       self.register_vfx() so every active Hitbox is seamlessly exposed via get_active_hitboxes()!
     """
 
-    def __init__(self, target_player, start_x=640, ground_y=GROUND_Y, game_map=None):
+    def __init__(
+        self,
+        target_player,
+        start_x=640,
+        ground_y=GROUND_Y,
+        game_map=None,
+        difficulty_id=DEFAULT_DIFFICULTY,
+    ):
         super().__init__(
             target_player=target_player,
             boss_name="SANS",
@@ -36,6 +50,12 @@ class Sans(BaseBoss):
             collision_size=(42, 94),
             hurtbox_size=(38, 90),
         )
+
+        self.difficulty_id = normalize_difficulty(difficulty_id)
+        dcfg = get_difficulty_config(self.difficulty_id)
+        self.active_phases = resolve_boss_phases(self.difficulty_id, (1, 2, 3))
+        self.proj_speed_mult = float(dcfg["boss_speed_mult"])
+        self.diff_cooldown_mult = float(dcfg["cooldown_mult"])
 
         self.animation_speed = {
             "idle": 0.09,
@@ -50,10 +70,9 @@ class Sans(BaseBoss):
             "Dodge": (0.0, 0.0),
         }
 
-        # Undertale Sans 30-Dodge Stamina System & Afterimages
-        # (< 20 triggers Teleport Bone Assault phase; <= 15 triggers 360° Gaster Blaster Ultimate!)
-        self.max_stamina = 30
-        self.stamina = 30
+        # Undertale Sans Dodge Stamina System scaled by difficulty (HELL=30, HARD=24, NORMAL=18)
+        self.max_stamina = scale_hp(30, self.difficulty_id)
+        self.stamina = self.max_stamina
         self.dodge_timer = 0.0
         self.dodge_vel_x = 0.0
         self.dodge_afterimages = []
@@ -62,7 +81,7 @@ class Sans(BaseBoss):
         self._last_map_width = 1664
         self._wave_cycle = 0
         self._blaster_pattern_cycle = 0
-        self.cooldown_scale = 0.85  # 15% shorter attack intervals (0.78 at <20, 0.70 at <=15!)
+        self.cooldown_scale = 0.85 * self.diff_cooldown_mult
         self.phase = 1
         self.teleport_phase_unlocked = False
         self.phase2_triggered = False
@@ -70,16 +89,17 @@ class Sans(BaseBoss):
         self._chain_tp_total = 4
         self._chain_tp_done = 0
         self._chain_tp_timer = 0.0
-        self._chain_tp_interval = 0.85
+        self._chain_tp_interval = 0.85 * self.diff_cooldown_mult
         self._chain_tp_hover = False
         self.title_card_active = False
         self.title_card_timer = 0.0
         self._death_alpha = 255.0
         self._death_walk_dir = 1
-        self.skill_cooldowns[BossState.ATTACK_4] = 2.0
-        self.skill_cooldowns[BossState.ATTACK_5] = 3.2
+        self.skill_cooldowns[BossState.ATTACK_4] = 2.0 * self.diff_cooldown_mult
+        self.skill_cooldowns[BossState.ATTACK_5] = 3.2 * self.diff_cooldown_mult
         self.skill_cooldowns[BossState.ATTACK_6] = 0.0
         self.skill_cooldowns[BossState.SANS_ULTIMATE] = 0.0
+        self._apply_initial_phase()
         self.intro_duration = 4.0  # 2.0s zoom-in cutscene + 2.0s smooth pixel Title Card
         self.intro_progress = 0.0
         self.waiting_for_dialogue = False
@@ -99,6 +119,26 @@ class Sans(BaseBoss):
         self.animator.play("idle")
         self.image = self.animator.update_get_image(self.animation_speed["idle"])
         self.sync_boxes()
+
+    def _apply_initial_phase(self):
+        """Initialize Sans cleanly into the first phase in self.active_phases (e.g. Phase 2 on NORMAL)."""
+        first_phase = self.active_phases[0] if self.active_phases else 1
+        self.phase = first_phase
+        if first_phase >= 3:
+            self.teleport_phase_unlocked = True
+            self.phase2_triggered = True
+            self.cooldown_scale = 0.68 * self.diff_cooldown_mult
+        elif first_phase == 2:
+            self.teleport_phase_unlocked = True
+            self.phase2_triggered = False
+            self.cooldown_scale = 0.78 * self.diff_cooldown_mult
+        else:
+            self.teleport_phase_unlocked = False
+            self.phase2_triggered = False
+            self.cooldown_scale = 0.85 * self.diff_cooldown_mult
+
+    def _pspd(self, base_speed):
+        return float(base_speed) * self.proj_speed_mult
 
     def change_state(self, new_state, cooldown_duration=0.60):
         self._clear_melee_hitbox()
@@ -122,7 +162,7 @@ class Sans(BaseBoss):
                 self._chain_tp_total = random.choice((3, 4))
                 self._chain_tp_done = 0
                 self._chain_tp_timer = 0.0
-                self._chain_tp_interval = random.uniform(0.775, 0.925)
+                self._chain_tp_interval = random.uniform(0.775, 0.925) * self.diff_cooldown_mult
                 self._chain_tp_hover = False
             # Phase 2 Dual-Skill Combo (60% chance, max 2 concurrent skills; Ultimate & Chain Teleport stay solo!)
             if (
@@ -275,7 +315,7 @@ class Sans(BaseBoss):
                         ground_y=floor_y,
                         height=bh,
                         direction=direction,
-                        speed=245.0,
+                        speed=self._pspd(245.0),
                         delay=i * 0.06,
                         duration=0.82,
                         cyan=is_blue_wave,
@@ -328,7 +368,7 @@ class Sans(BaseBoss):
                         target_x=tx,
                         target_y=ty,
                         windup=0.35 + idx * 0.14,
-                        speed=580.0,
+                        speed=self._pspd(580.0),
                         duration=1.35,
                         cyan=(idx % 2 == 1),
                         damage=1,
@@ -560,7 +600,7 @@ class Sans(BaseBoss):
         """
         self.teleport_phase_unlocked = True
         self.phase = max(self.phase, 2)
-        self.cooldown_scale = min(self.cooldown_scale, 0.78)
+        self.cooldown_scale = min(self.cooldown_scale, 0.78 * self.diff_cooldown_mult)
         self.screen_blackout_timer = max(self.screen_blackout_timer, 0.07)
         self.pending_screen_shake = max(self.pending_screen_shake, 0.30)
         get_audio().play_sfx("blaster_charge")
@@ -676,7 +716,7 @@ class Sans(BaseBoss):
                             target_x=tx,
                             target_y=ty,
                             windup=0.22 + idx * 0.09,
-                            speed=610.0,
+                            speed=self._pspd(610.0),
                             duration=1.25,
                             cyan=(idx % 2 == 1),
                             damage=1,
@@ -694,7 +734,7 @@ class Sans(BaseBoss):
                             ground_y=floor_y,
                             height=bh,
                             direction=f_dir,
-                            speed=275.0,
+                            speed=self._pspd(275.0),
                             delay=i * 0.045,
                             duration=0.80,
                             cyan=(i % 2 == 1),
@@ -726,7 +766,7 @@ class Sans(BaseBoss):
                             target_x=tx,
                             target_y=ty,
                             windup=0.26 + idx * 0.12,
-                            speed=590.0,
+                            speed=self._pspd(590.0),
                             duration=1.20,
                             cyan=(idx == 0),
                             damage=1,
@@ -748,7 +788,7 @@ class Sans(BaseBoss):
         self.phase = 3
         self.teleport_phase_unlocked = True
         self.phase2_triggered = True
-        self.cooldown_scale = 0.68
+        self.cooldown_scale = 0.68 * self.diff_cooldown_mult
         self.clear_owned_attacks()
         self.change_state(BossState.PHASE_2_TRANSITION)
         self.pending_screen_shake = max(self.pending_screen_shake, 0.45)
@@ -986,18 +1026,15 @@ class Sans(BaseBoss):
 
     def reset(self):
         self.stamina = self.max_stamina
-        self.phase = 1
-        self.teleport_phase_unlocked = False
-        self.phase2_triggered = False
         self.screen_blackout_timer = 0.0
         self._chain_tp_hover = False
         self._death_alpha = 255.0
-        self.cooldown_scale = 0.85
         self.title_card_active = False
         self.dodge_timer = 0.0
         self.dodge_vel_x = 0.0
         self.dodge_afterimages.clear()
         super().reset()
+        self._apply_initial_phase()
         self.skill_cooldowns[BossState.ATTACK_6] = 0.0
         self.skill_cooldowns[BossState.SANS_ULTIMATE] = 0.0
 
@@ -1073,7 +1110,7 @@ class Sans(BaseBoss):
                     ground_y=self.pos_y,
                     height=bh,
                     direction=f_dir,
-                    speed=255.0,
+                    speed=self._pspd(255.0),
                     delay=i * 0.055,
                     duration=0.78,
                     cyan=is_blue,
@@ -1186,18 +1223,26 @@ class Sans(BaseBoss):
         if self.screen_blackout_timer > 0.0:
             self.screen_blackout_timer = max(0.0, self.screen_blackout_timer - dt)
 
-        # Tier 2 (Phase 2): Stamina <= 2/3 (<= 20 out of 30) -> Rapid Teleport Bone Assault & Dual-Skills!
+        # Tier 2 (Phase 2): triggers ONLY if Phase 2 is in active_phases and not yet unlocked
+        # HELL ([1,2,3], max=30): <= 20 (2/3); HARD ([1,2], max=24): <= 12 (1/2); NORMAL ([2]): already Phase 2!
+        p2_threshold = (
+            (self.max_stamina * 2.0 / 3.0)
+            if 3 in self.active_phases
+            else (self.max_stamina * 0.5)
+        )
         if (
-            not self.teleport_phase_unlocked
+            2 in self.active_phases
+            and not self.teleport_phase_unlocked
             and self.state != BossState.INTRO
             and self.hp > 0.0
-            and self.stamina <= 20
+            and self.stamina <= p2_threshold
         ):
             self._trigger_teleport_phase(vfx_group=vfx_group)
 
-        # Tier 3 (Phase 3 Final): Stamina <= 1/3 (<= 10 out of 30) -> 360° Gaster Blaster Ultimate!
+        # Tier 3 (Phase 3 Final): triggers ONLY if Phase 3 is in active_phases (HELL only!)
         if (
-            not self.phase2_triggered
+            3 in self.active_phases
+            and not self.phase2_triggered
             and self.state not in (BossState.INTRO, BossState.ATTACK_6)
             and self.hp > 0.0
             and self.stamina <= (self.max_stamina / 3.0)

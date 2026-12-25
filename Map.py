@@ -46,19 +46,20 @@ class GameMap:
         lower_path = map_path.lower()
         self.is_golden_hall = ("main_world" in lower_path) or ("sans_arena" in lower_path)
         self.is_tutorial_map = "tutorial" in lower_path
+        self.is_vestibule_map = "vestibule" in lower_path
         self.gold_floor_tile = (
             _load_cached_tile(os.path.join("assets", "tiles", "gold_hall_floor.png"))
-            if self.is_golden_hall
+            if (self.is_golden_hall or self.is_vestibule_map)
             else None
         )
         self.gold_platform_tile = (
             _load_cached_tile(os.path.join("assets", "tiles", "gold_hall_platform.png"))
-            if self.is_golden_hall
+            if (self.is_golden_hall or self.is_vestibule_map)
             else None
         )
         self.tutorial_floor_tile = (
             _load_cached_tile(os.path.join("assets", "tiles", "tutorial_floor.png"))
-            if self.is_tutorial_map
+            if (self.is_tutorial_map or self.is_vestibule_map)
             else None
         )
         self._bg_dim_surf = None
@@ -319,6 +320,37 @@ class GameMap:
                 else:
                     pygame.draw.rect(screen, (54, 58, 74), sr)
                     pygame.draw.rect(screen, (100, 200, 240), (sr.x, sr.y, sr.width, 4))
+
+        elif self.is_vestibule_map:
+            # Transitional Sanctum Vestibule stone floor: dark crypt slate warming toward muted amber-gold
+            for col_rect in self.collisions:
+                if col_rect.width < 120 or col_rect.top < 420:
+                    continue
+                sr = col_rect.move(-camera_x, -camera_y)
+                if sr.right < 0 or sr.left > sw or sr.bottom < 0 or sr.top > sh:
+                    continue
+                tile_surf = self.tutorial_floor_tile or self.gold_floor_tile
+                if tile_surf is not None:
+                    tw = tile_surf.get_width()
+                    th = tile_surf.get_height()
+                    clip_prev = screen.get_clip()
+                    screen.set_clip(sr.clip(screen.get_rect()))
+                    vis_left_world = max(sr.left, 0) + camera_x
+                    vis_right_world = min(sr.right, sw) + camera_x
+                    start_wx = col_rect.left + ((vis_left_world - col_rect.left) // tw) * tw
+                    for ty in range(sr.top, min(sr.bottom, sh), th):
+                        for wx in range(start_wx, vis_right_world, tw):
+                            screen.blit(tile_surf, (wx - camera_x, ty))
+                    # Subtle warm-bronze architectural glaze over dark tutorial stone bricks
+                    glaze = pygame.Surface((max(1, sr.width), max(1, sr.height)), pygame.SRCALPHA)
+                    glaze.fill((48, 34, 22, 92))
+                    screen.blit(glaze, sr.topleft)
+                    screen.set_clip(clip_prev)
+                    pygame.draw.line(screen, (218, 178, 102), (sr.left, sr.top), (sr.right, sr.top), 2)
+                    pygame.draw.line(screen, (30, 22, 18), (sr.left, sr.top + 12), (sr.right, sr.top + 12), 1)
+                else:
+                    pygame.draw.rect(screen, (52, 46, 56), sr)
+                    pygame.draw.rect(screen, (210, 170, 96), (sr.x, sr.y, sr.width, 4))
 
         elif self.is_golden_hall:
             for col_rect in self.collisions:

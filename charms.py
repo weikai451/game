@@ -53,6 +53,41 @@ BOSS_CHARM_REWARDS = {
     "vergil": "yamato_shard",
 }
 
+# Reserved hook mapping for future Miniboss charm drops (None = coins + heal reward only)
+MINIBOSS_CHARM_REWARDS = {}
+
+
+def on_miniboss_defeated(game, miniboss):
+    """
+    Expansion hook invoked when a Sanctum Vestibule Miniboss is defeated.
+    Currently awards a small coin burst + mild +25% max HP recovery;
+    when a future Miniboss charm is finalized, register its ID in MINIBOSS_CHARM_REWARDS.
+    """
+    if game is None or miniboss is None:
+        return False
+    proto_id = str(getattr(miniboss, "prototype_id", "") or "").lower()
+    charm_id = MINIBOSS_CHARM_REWARDS.get(proto_id)
+    if charm_id and charm_id in CHARM_DEFS:
+        return game.spawn_charm_drop(charm_id, (miniboss.pos_x, miniboss.pos_y)) is not None
+
+    # Default prototype reward: modest coin burst + 25% HP restore spark
+    from pickups import spawn_coin_burst
+    from VFX import HealVFX
+
+    spawn_coin_burst(
+        miniboss.pos_x,
+        miniboss.pos_y - 6,
+        game.game_map,
+        game.coins_group,
+        count=12,
+    )
+    if getattr(game, "player", None) is not None and game.player.alive():
+        heal_amt = max(1, int(round(game.player.max_hp * 0.25)))
+        game.player.player_hp = min(game.player.max_hp, game.player.player_hp + heal_amt)
+        if getattr(game, "vfx_group", None) is not None:
+            game.vfx_group.add(HealVFX(game.player.pos_x, game.player.pos_y, duration=0.80))
+    return False
+
 
 def get_charm_def(charm_id):
     return CHARM_DEFS.get(str(charm_id))

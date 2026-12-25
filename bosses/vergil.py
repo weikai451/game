@@ -17,6 +17,14 @@ from VFX import (
 )
 from audio_manager import get_audio
 from bosses.base_boss import BaseBoss, BossState, AttackPhase
+from difficulty import (
+    DEFAULT_DIFFICULTY,
+    normalize_difficulty,
+    get_difficulty_config,
+    scale_hp,
+    scale_damage,
+    resolve_boss_phases,
+)
 
 
 class Vergil(BaseBoss):
@@ -30,14 +38,28 @@ class Vergil(BaseBoss):
       3. ATTACK_3: Ranged Dimension Wave + Ground Judgment Cut AoE
     """
 
-    def __init__(self, target_player, start_x=640, ground_y=GROUND_Y, game_map=None):
+    def __init__(
+        self,
+        target_player,
+        start_x=640,
+        ground_y=GROUND_Y,
+        game_map=None,
+        difficulty_id=DEFAULT_DIFFICULTY,
+    ):
+        self.difficulty_id = normalize_difficulty(difficulty_id)
+        dcfg = get_difficulty_config(self.difficulty_id)
+        self.active_phases = resolve_boss_phases(self.difficulty_id, (1, 2, 3))
+        self.proj_speed_mult = float(dcfg["boss_speed_mult"])
+        self.diff_cooldown_mult = float(dcfg["cooldown_mult"])
+        scaled_max_hp = scale_hp(200, self.difficulty_id)
+
         super().__init__(
             target_player=target_player,
             boss_name="VERGIL",
             start_x=start_x,
             ground_y=ground_y,
             game_map=game_map,
-            max_hp=200,
+            max_hp=scaled_max_hp,
             move_speed=225.0,
             collision_size=(42, 104),
             hurtbox_size=(36, 98),
@@ -64,11 +86,12 @@ class Vergil(BaseBoss):
         self._death_rift_x = float(start_x)
         self._death_rift_scale = 0.0
         self._sheathe_glint_timer = 0.0
-        self.skill_cooldowns[BossState.ATTACK_4] = 2.0
-        self.skill_cooldowns[BossState.ATTACK_5] = 2.6
-        self.skill_cooldowns[BossState.ATTACK_6] = 3.0
-        self.skill_cooldowns[BossState.ATTACK_7] = 3.5
+        self.skill_cooldowns[BossState.ATTACK_4] = 2.0 * self.diff_cooldown_mult
+        self.skill_cooldowns[BossState.ATTACK_5] = 2.6 * self.diff_cooldown_mult
+        self.skill_cooldowns[BossState.ATTACK_6] = 3.0 * self.diff_cooldown_mult
+        self.skill_cooldowns[BossState.ATTACK_7] = 3.5 * self.diff_cooldown_mult
         self.skill_cooldowns[BossState.JUDGEMENT_CUT_END] = 0.0
+        self._apply_initial_phase()
         self.intro_duration = 4.10  # 2.00s rift step-out & sheathe + 2.10s Dimension-Slash Title Card
         self.intro_progress = 0.0
         self.title_card_active = False
@@ -99,6 +122,32 @@ class Vergil(BaseBoss):
         self.animator.play("idle")
         self.image = self.animator.update_get_image(self.animation_speed["idle"])
         self.sync_boxes()
+
+    def _apply_initial_phase(self):
+        """Initialize Vergil cleanly into the first phase in self.active_phases (e.g. Phase 2 on NORMAL)."""
+        first_phase = self.active_phases[0] if self.active_phases else 1
+        self.phase = first_phase
+        if first_phase >= 3:
+            self.phase2_triggered = True
+            self.phase3_triggered = True
+            self.boss_speed = 285.0
+        elif first_phase == 2:
+            self.phase2_triggered = True
+            self.phase3_triggered = False
+            self.boss_speed = 255.0
+        else:
+            self.phase2_triggered = False
+            self.phase3_triggered = False
+            self.boss_speed = self.base_speed
+
+    def _dmg(self, base_damage):
+        return scale_damage(base_damage, self.difficulty_id)
+
+    def _pspd(self, base_speed):
+        return float(base_speed) * self.proj_speed_mult
+
+    def _cd(self, base_cd):
+        return float(base_cd) * self.diff_cooldown_mult
 
     def change_state(self, new_state, cooldown_duration=0.55):
         self._clear_melee_hitbox()
@@ -171,7 +220,7 @@ class Vergil(BaseBoss):
             self.invincible = False
             if new_state == BossState.COOLDOWN:
                 cd_mult = 0.68 if self.phase >= 3 else (0.84 if self.phase == 2 else 1.0)
-                self.cooldown_duration = cooldown_duration * cd_mult
+                self.cooldown_duration = cooldown_duration * cd_mult * self.diff_cooldown_mult
                 self.animator.play("idle")
             elif new_state == BossState.IDLE:
                 self.animator.play("idle")
@@ -300,7 +349,7 @@ class Vergil(BaseBoss):
         hb = Hitbox(
             owner="boss",
             rect=hb_rect,
-            damage=damage,
+            damage=self._dmg(damage),
             knockback_x=kb,
             lifetime=duration,
             tag="vergil_melee",
@@ -393,7 +442,7 @@ class Vergil(BaseBoss):
                 self.animator.current_frames = 3.0
         else:
             self._clear_melee_hitbox()
-            self.skill_cooldowns[BossState.ATTACK_1] = 1.4
+            self.skill_cooldowns[BossState.ATTACK_1] = self._cd(1.4)
             self.change_state(BossState.COOLDOWN, cooldown_duration=0.55)
 
     def _update_attack_2(self, dt, active_hitboxes, vfx_group, map_width):
@@ -423,7 +472,7 @@ class Vergil(BaseBoss):
                 hb = Hitbox(
                     owner="boss",
                     rect=hb_rect,
-                    damage=13,
+                    damage=self._dmg(13),
                     knockback_x=self.dash_dir * 300.0,
                     lifetime=active_end - windup_end,
                     tag="vergil_dash",
@@ -455,7 +504,7 @@ class Vergil(BaseBoss):
                 self.animator.current_frames = 3.0
         else:
             self._clear_melee_hitbox()
-            self.skill_cooldowns[BossState.ATTACK_2] = 2.4
+            self.skill_cooldowns[BossState.ATTACK_2] = self._cd(2.4)
             self.change_state(BossState.COOLDOWN, cooldown_duration=0.65)
 
     def _update_attack_3(self, dt, active_hitboxes, vfx_group):
@@ -484,7 +533,7 @@ class Vergil(BaseBoss):
                 wave_hb = Hitbox(
                     owner="boss",
                     rect=hb_rect,
-                    damage=11,
+                    damage=self._dmg(11),
                     knockback_x=direction * 240.0,
                     lifetime=1.35,
                     tag="vergil_projectile",
@@ -495,7 +544,7 @@ class Vergil(BaseBoss):
                     x=spawn_x,
                     y=spawn_y,
                     direction=direction,
-                    speed=540.0,
+                    speed=self._pspd(540.0),
                     width=wave_w,
                     height=wave_h,
                     duration=1.35,
@@ -512,7 +561,7 @@ class Vergil(BaseBoss):
                         windup_time=0.45,
                         active_time=0.26,
                         recovery_time=0.18,
-                        damage=12,
+                        damage=self._dmg(12),
                         hitbox_list=active_hitboxes,
                     )
                     self.register_vfx(aoe_vfx, vfx_group)
@@ -521,7 +570,7 @@ class Vergil(BaseBoss):
             self.attack_phase = AttackPhase.RECOVERY
             self.animator.current_frames = 3.0
         else:
-            self.skill_cooldowns[BossState.ATTACK_3] = 3.2
+            self.skill_cooldowns[BossState.ATTACK_3] = self._cd(3.2)
             self.change_state(BossState.COOLDOWN, cooldown_duration=0.75)
 
     def _update_attack_4_rising_slash(self, dt, active_hitboxes, vfx_group, map_width):
@@ -557,7 +606,7 @@ class Vergil(BaseBoss):
                 hb = Hitbox(
                     owner="boss",
                     rect=hb_rect,
-                    damage=10,
+                    damage=self._dmg(10),
                     knockback_x=self.facing_dir * 165.0,
                     knockback_y=-650.0,
                     lifetime=0.20,
@@ -607,7 +656,7 @@ class Vergil(BaseBoss):
                 self.animator.current_frames = 3.0
         else:
             self._clear_melee_hitbox()
-            self.skill_cooldowns[BossState.ATTACK_4] = 3.2 * (0.75 if self.phase >= 3 else 1.0)
+            self.skill_cooldowns[BossState.ATTACK_4] = self._cd(3.2 * (0.75 if self.phase >= 3 else 1.0))
             self.change_state(BossState.COOLDOWN, cooldown_duration=0.60)
 
     def _update_attack_5_single_judgement_cut(self, active_hitboxes, vfx_group):
@@ -650,14 +699,14 @@ class Vergil(BaseBoss):
                     radius=88,
                     windup_time=0.44,
                     active_time=0.26,
-                    damage=10 if is_triple else 11,
+                    damage=self._dmg(10 if is_triple else 11),
                     hitbox_list=active_hitboxes,
                 )
                 self.register_vfx(vfx, vfx_group)
         elif self.state_timer < recovery_end:
             self.attack_phase = AttackPhase.RECOVERY
         else:
-            self.skill_cooldowns[BossState.ATTACK_5] = 3.4 * (0.76 if self.phase >= 3 else 1.0)
+            self.skill_cooldowns[BossState.ATTACK_5] = self._cd(3.4 * (0.76 if self.phase >= 3 else 1.0))
             self.change_state(BossState.COOLDOWN, cooldown_duration=0.60)
 
     def _update_attack_6_summoned_swords(self, active_hitboxes, vfx_group):
@@ -703,16 +752,16 @@ class Vergil(BaseBoss):
                         target_x=tx,
                         target_y=ty,
                         windup=0.38 + i * 0.14,
-                        speed=680.0,
+                        speed=self._pspd(680.0),
                         duration=1.25,
-                        damage=7,
+                        damage=self._dmg(7),
                         hitbox_list=active_hitboxes,
                     )
                     self.register_vfx(sword, vfx_group)
         elif self.state_timer < recovery_end:
             self.attack_phase = AttackPhase.RECOVERY
         else:
-            self.skill_cooldowns[BossState.ATTACK_6] = 4.0
+            self.skill_cooldowns[BossState.ATTACK_6] = self._cd(4.0)
             self.change_state(BossState.COOLDOWN, cooldown_duration=0.65)
 
     def _update_attack_7_rapid_trick_slash(self, dt, active_hitboxes, vfx_group, map_width):
@@ -760,7 +809,7 @@ class Vergil(BaseBoss):
             self.attack_phase = AttackPhase.RECOVERY
             if self._trick_step_timer <= 0.0:
                 self._clear_melee_hitbox()
-                self.skill_cooldowns[BossState.ATTACK_7] = 5.4 * (0.76 if self.phase >= 3 else 1.0)
+                self.skill_cooldowns[BossState.ATTACK_7] = self._cd(5.4 * (0.76 if self.phase >= 3 else 1.0))
                 self.change_state(BossState.COOLDOWN, cooldown_duration=0.60)
 
     def _trigger_phase_2(self, vfx_group=None):
@@ -814,7 +863,7 @@ class Vergil(BaseBoss):
         hb = Hitbox(
             owner="boss",
             rect=hb_rect,
-            damage=damage,
+            damage=self._dmg(damage),
             knockback_x=kb,
             lifetime=lifetime,
             tag=tag,
@@ -901,7 +950,7 @@ class Vergil(BaseBoss):
             self.attack_phase = AttackPhase.RECOVERY
             self.animator.play("idle")
         else:
-            self.skill_cooldowns[BossState.JUDGEMENT_CUT_END] = 11.0
+            self.skill_cooldowns[BossState.JUDGEMENT_CUT_END] = self._cd(11.0)
             self.change_state(BossState.COOLDOWN, cooldown_duration=0.85)
 
     def begin_death_sequence(self):
@@ -1064,10 +1113,6 @@ class Vergil(BaseBoss):
             pygame.draw.line(surface, (85, 215, 255), (gx, gy - sz), (gx, gy + sz), 2)
 
     def reset(self):
-        self.phase = 1
-        self.phase2_triggered = False
-        self.phase3_triggered = False
-        self.boss_speed = self.base_speed
         self.afterimages.clear()
         self.trick_ripples.clear()
         self.title_card_active = False
@@ -1076,7 +1121,8 @@ class Vergil(BaseBoss):
         self._death_rift_scale = 0.0
         self._sheathe_glint_timer = 0.0
         super().reset()
-        self.skill_cooldowns[BossState.ATTACK_7] = 2.5
+        self._apply_initial_phase()
+        self.skill_cooldowns[BossState.ATTACK_7] = self._cd(2.5)
         self.skill_cooldowns[BossState.JUDGEMENT_CUT_END] = 0.0
 
     def on_parried(self):
@@ -1118,9 +1164,9 @@ class Vergil(BaseBoss):
                     target_x=tx,
                     target_y=ty,
                     windup=0.36 + i * 0.14,
-                    speed=680.0,
+                    speed=self._pspd(680.0),
                     duration=1.20,
-                    damage=7,
+                    damage=self._dmg(7),
                     hitbox_list=active_hitboxes,
                 )
                 self.register_vfx(sword, vfx_group)
@@ -1133,7 +1179,7 @@ class Vergil(BaseBoss):
                 radius=84,
                 windup_time=0.46,
                 active_time=0.26,
-                damage=10,
+                damage=self._dmg(10),
                 hitbox_list=active_hitboxes,
             )
             self.register_vfx(vfx, vfx_group)
@@ -1162,21 +1208,29 @@ class Vergil(BaseBoss):
 
         self.tick_secondary_skill(dt, active_hitboxes, vfx_group, map_width)
 
-        # Phase 2 Trigger (<= 2/3 HP, <= 133): Aura Burst + Mirage Blades & Rapid Trick Slash!
+        # Phase 2 Trigger: ONLY if 2 in active_phases and not yet triggered
+        # HELL ([1,2,3], max=200): <= 133 (2/3); HARD ([1,2], max=160): <= 80 (1/2); NORMAL ([2]): already Phase 2!
+        p2_hp_thresh = (
+            (self.max_hp * 2.0 / 3.0)
+            if 3 in self.active_phases
+            else (self.max_hp * 0.5)
+        )
         if (
-            not self.phase2_triggered
+            2 in self.active_phases
+            and not self.phase2_triggered
             and self.state != BossState.INTRO
             and self.hp > 0.0
-            and self.hp <= 133.0
+            and self.hp <= p2_hp_thresh
         ):
             self._trigger_phase_2(vfx_group=vfx_group)
 
-        # Phase 3 Trigger (<= 1/3 HP, <= 66): Sin Devil Trigger Awakening -> Immediate Judgement Cut End!
+        # Phase 3 Trigger: ONLY if 3 in active_phases (HELL only!)
         if (
-            not self.phase3_triggered
+            3 in self.active_phases
+            and not self.phase3_triggered
             and self.state != BossState.INTRO
             and self.hp > 0.0
-            and self.hp <= 66.0
+            and self.hp <= (self.max_hp / 3.0)
         ):
             self._trigger_phase_3(vfx_group=vfx_group)
 
