@@ -191,6 +191,7 @@ class Zone:
         self.debris_timer = 0.0
         self.interaction_rect = self.rect.inflate(48, 24)
         self.opened = bool(opened)        # 門：已打開
+        self.open_k = 1.0                 # 門打開的程度 0～1（開門演出時由 throne_room.py 推進）
         self.is_on = False                # 開關：旗標已經是 True
         self.can_interact = False
         self.wall_rect = None             # 目前放在 game_map.collisions 裡的牆，沒有就是 None
@@ -205,6 +206,7 @@ class Zone:
         near = bool(self.interaction_rect.colliderect(player_rect))
         if self.kind == "door":
             self.can_interact = near and not self.opened
+            self.shake_timer = max(0.0, self.shake_timer - dt)
         elif self.kind == "switch":
             self.is_on = bool(flags.get(self.flag, False))
             self.can_interact = near and not self.is_on
@@ -258,6 +260,9 @@ class Zone:
             return
         else:
             return
+        self.draw_prompt(screen, camera_x, camera_y, font)
+
+    def draw_prompt(self, screen, camera_x, camera_y, font):
         if self.can_interact:
             draw_floating_prompt_box(
                 screen,
@@ -271,17 +276,26 @@ class Zone:
             )
 
     def _draw_door(self, screen, r):
-        if self.opened:
+        """兩扇對開的木門；open_k 越大門扇越往兩邊收，露出後面的黑暗。"""
+        if self.shake_timer > 0.0:                          # 沒鑰匙硬推：晃一下
+            r = r.move(random.choice((-2, 2)), 0)
+        k = self.open_k if self.opened else 0.0
+        if k > 0.0:
             pygame.draw.rect(screen, INSIDE, r)
-            pygame.draw.rect(screen, WOOD_DARK, r, 4)
-            pygame.draw.rect(screen, OUTLINE, r, 2)
-            return
-        pygame.draw.rect(screen, WOOD, r)
-        for x in range(r.x + 12, r.right - 4, 12):          # 直的木板縫
-            pygame.draw.line(screen, WOOD_DARK, (x, r.y), (x, r.bottom - 1), 2)
-        for y in (r.y + r.height // 6, r.bottom - r.height // 6 - 6):   # 兩條金色橫條
-            pygame.draw.rect(screen, GOLD, (r.x, y, r.width, 6))
+        half = r.width // 2
+        leaf_w = max(12, round(half * (1.0 - 0.75 * k)))
+        for leaf in (pygame.Rect(r.x, r.y, leaf_w, r.height),
+                     pygame.Rect(r.right - leaf_w, r.y, leaf_w, r.height)):
+            pygame.draw.rect(screen, WOOD_DARK if k >= 1.0 else WOOD, leaf)
+            for i in range(1, 4):                           # 直的木板縫
+                x = leaf.x + leaf.width * i // 4
+                pygame.draw.line(screen, WOOD_DARK, (x, r.y), (x, r.bottom - 1), 2 if k < 0.5 else 1)
+            for y in (r.y + r.height // 6, r.bottom - r.height // 6 - 6):   # 兩條金色橫條
+                pygame.draw.rect(screen, GOLD, (leaf.x, y, leaf.width, 6))
+            pygame.draw.rect(screen, OUTLINE, leaf, 2)
         pygame.draw.rect(screen, OUTLINE, r, 2)
+        if self.opened:                                     # 鎖已經掉了
+            return
         lock = pygame.Rect(0, 0, 10, 12)
         lock.center = r.center
         pygame.draw.rect(screen, GOLD_LIGHT, lock)

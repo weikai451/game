@@ -100,7 +100,7 @@ class Minimap:
             self._fog = fog
 
     # ------------------------------------------------------------------
-    def draw(self, screen, game_map, player, camera_x, camera_y, lifts=(), crumbles=(), torches=()):
+    def draw(self, screen, game_map, player, camera_x, camera_y, lifts=(), crumbles=(), torches=(), hidden=()):
         if not self.visible or game_map is None:
             return
         if game_map is not self._map_ref:
@@ -146,6 +146,9 @@ class Minimap:
             c = COLOR_TORCH if t.lit else COLOR_TORCH_OFF
             x, y = ox + int(t.rect.centerx * s), oy + int(t.rect.centery * s)
             pygame.draw.rect(screen, c, (x - 1, y - 1, 3, 3))
+        for h in hidden:                        # 還沒發現的房間（四樓王座房間）：整塊蓋掉
+            screen.fill(COLOR_BG[:3], (ox + int(h.x * s), oy + int(h.y * s),
+                                       math.ceil(h.w * s), int(h.h * s)))
         if self._fog is not None:
             screen.blit(self._fog, (ox, oy))
 

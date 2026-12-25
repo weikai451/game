@@ -1,6 +1,7 @@
 import os
 import xml.etree.ElementTree as ET
 import pygame
+import shafts
 import pytmx
 import pytmx.util_pygame
 from collision import CollisionSystem
@@ -8,6 +9,11 @@ from collision import CollisionSystem
 _MAP_TILE_CACHE = {}
 PORTAL_BOSSES = ("sans", "vergil", "boss3", "boss4", "boss5")
 CHEST_ITEMS = ("flashlight", "throne_key")   # 寶箱 item 可以填的值   # 傳送門 require_boss 可以填的值
+# 樓層接縫：上一層背景圖的底邊直接接到下一層，用黑色漸層蓋住（地板缺口看起來像暗井）
+SEAM_COLOR = (6, 5, 10)
+SEAM_FADE_IN = 89                    # 接縫上方幾 px 開始變暗（剛好是地板表面）
+SEAM_HOLD = 24                       # 接縫下方維持全黑幾 px
+SEAM_FADE_OUT = 130                  # 再往下幾 px 慢慢變亮
 CAMERA_PLAYER_LINE = 3 / 4           # 鏡頭跟隨：玩家腳底在畫面高度的幾分之幾
 PLACEHOLDER_SIZE = (2560, 1280)      # 暫代地圖的寬、高
 PLACEHOLDER_FLOOR_Y = 1152           # 暫代地圖的地板 y
@@ -97,6 +103,14 @@ EXPECTED_ZONES = {
             "擋住門口的矩形，屬性 zone=door、requires=has_throne_key、"
             "locked_text=You need the Throne Key.",
             "沒有王座門",
+        ),
+        (
+            "hidden_room",
+            None,
+            "王座房間範圍 hidden_room",
+            "矩形蓋住王座門左邊的整個房間（右邊貼齊門的左邊、下緣貼地板，"
+            "例如 x=0 y=0 w=1056 h=624），屬性 zone=hidden_room（string）",
+            "用程式預設範圍：王座門的左邊到地圖左邊界、天花板 y=0 到門的底邊",
         ),
         (
             "switch",
@@ -251,6 +265,9 @@ class GameMap:
         self.npcs_data = []
         self.chests_data = []
         self.zones_data = []
+        self._floor_seams = None      # 第一次畫的時候才找
+        self._seam_surf = None
+        self._shafts = None           # 地板缺口的豎井裝飾（shafts.py）
         self.enemies_data = []
         self.start_pos = None   # 物件圖層 start：(x, 腳底 y)，玩家進主世界的位置
 
@@ -399,13 +416,47 @@ class GameMap:
             "wait": num("lift_wait", 1.5),
         }
 
-    @staticmethod
-    def _extract_npc_data(obj):
+    def _extract_npc_anim(self, props, name):
+        """npcs 的動畫屬性 frames、rows、row、fps、faces_left；沒填 frames 就是單張圖。"""
+        anim = {"frames": 1, "rows": 1, "row": 1, "fps": 6.0}
+        for key, kind in (("frames", int), ("rows", int), ("row", int), ("fps", float)):
+            if props.get(key) in (None, ""):
+                continue
+            try:
+                value = kind(props[key])
+                if not 0 < value <= 60:
+                    raise ValueError
+                anim[key] = value
+            except (TypeError, ValueError, OverflowError):
+                map_warn(
+                    self.map_path,
+                    f"圖層 npcs 的 '{name}' 的 {key}='{props[key]}' 不能用。"
+                    f"請改成 1～60 的數字，例如 {key}={6 if key in ('frames', 'fps') else 1}"
+                    f"（{kind.__name__}）。目前用 {anim[key]}。",
+                )
+        if anim["row"] > anim["rows"]:
+            map_warn(
+                self.map_path,
+                f"圖層 npcs 的 '{name}' 的 row={anim['row']} 比 rows={anim['rows']} 大。"
+                f"請把 rows 改成圖裡總共有幾列、row 改成 1～rows（int）。目前播第 1 列。",
+            )
+            anim["row"] = 1
+        if anim["frames"] > 1 and not props.get("sprite"):
+            map_warn(
+                self.map_path,
+                f"圖層 npcs 的 '{name}' 有 frames 但沒有 sprite。"
+                f"請補屬性 sprite=assets/npcs/圖檔.png（string）。目前畫像素小人。",
+            )
+        anim["faces_left"] = str(props.get("faces_left", "")).strip().lower() in ("true", "1", "yes")
+        return anim
+
+    def _extract_npc_data(self, obj):
         """
         Parse a Tiled object on the 'npcs' layer:
         - name: object name
         - dialogue: lines separated by '|'
         - sprite / portrait: optional image paths
+        - frames / rows / row / fps / faces_left: sprite sheet animation (optional)
         - type: 'talk' (default) or 'shop'
         Point objects (no size) become a 40x64 NPC standing on that point.
         """
@@ -434,6 +485,7 @@ class GameMap:
             "lines": lines,
             "sprite": props.get("sprite") or None,
             "portrait": props.get("portrait") or None,
+            "anim": self._extract_npc_anim(props, name),
             "type": npc_type if npc_type in ("talk", "shop") else "talk",
         }
 
@@ -651,11 +703,11 @@ class GameMap:
         kind = text_prop("zone").lower()
         if kind not in ("flag", "dark_wall", "door", "switch", "elevator", "spike", "breakable", "crumble", "pendulum", "rockfall", "pogo_orb", "ambush",
                         "torch", "crystal", "bounce", "water", "poison", "light_bridge", "sign", "dark",
-                        "cold", "leak", "corrupt", "storm", "light_shaft"):
+                        "cold", "leak", "corrupt", "storm", "light_shaft", "hidden_room"):
             map_warn(
                 self.map_path,
                 f"圖層 zones 的物件 id={obj_id} 的 zone='{kind}' 不認得。"
-                f"請改成 zone=flag、dark_wall、door、switch、elevator、spike、breakable、crumble、pendulum、rockfall、pogo_orb、ambush、torch、crystal、bounce、water、poison、light_bridge、sign、dark、cold、leak、corrupt、storm 或 light_shaft（string）。目前略過這個物件。",
+                f"請改成 zone=flag、dark_wall、door、switch、elevator、spike、breakable、crumble、pendulum、rockfall、pogo_orb、ambush、torch、crystal、bounce、water、poison、light_bridge、sign、dark、cold、leak、corrupt、storm、light_shaft 或 hidden_room（string）。目前略過這個物件。",
             )
             return None
         label = f"圖層 zones 的 {kind}（物件 id={obj_id}）"
@@ -934,6 +986,52 @@ class GameMap:
             "properties": props,
         }
 
+    def _find_floor_seams(self):
+        """main_world：找出上一層背景圖底邊壓在下一層背景圖上的 y（世界座標）。"""
+        if self.tmx_data is None or "main_world" not in os.path.basename(str(self.map_path)).lower():
+            return []
+        spans = set()
+        for layer in self.tmx_data.visible_layers:
+            if isinstance(layer, pytmx.TiledImageLayer) and layer.image and layer.image.get_height() >= 400:
+                top = int(getattr(layer, "offsety", getattr(layer, "y", 0)) or 0)
+                spans.add((top, top + layer.image.get_height()))
+        return sorted({b for _t, b in spans if any(t2 <= b < b2 and t2 > _t for t2, b2 in spans)})
+
+    def _shaft_stone(self, seam):
+        """豎井石頭的顏色：取接縫上面那張背景圖底部的平均色，再調成固定亮度。"""
+        for layer in self.tmx_data.visible_layers:
+            if not isinstance(layer, pytmx.TiledImageLayer) or not layer.image:
+                continue
+            w, h = layer.image.get_size()
+            top = int(getattr(layer, "offsety", getattr(layer, "y", 0)) or 0)
+            if h >= 400 and top + h == seam:
+                c = pygame.transform.average_color(layer.image, pygame.Rect(0, h - SEAM_FADE_IN, w, SEAM_FADE_IN))[:3]
+                grey = max(1.0, sum(c) / 3)
+                # 混一點灰，顏色才不會太豔
+                return tuple(min(255, int((v * 0.65 + grey * 0.35) * shafts.WALL_BRIGHT / grey)) for v in c)
+        return (shafts.WALL_BRIGHT,) * 3
+
+    def _draw_floor_seams(self, screen, camera_y):
+        if self._floor_seams is None:
+            self._floor_seams = self._find_floor_seams()
+            self._shafts = shafts.FloorShafts(self._floor_seams, self.collisions, self.width, self._shaft_stone)
+        sw, sh = screen.get_size()
+        height = SEAM_FADE_IN + SEAM_HOLD + SEAM_FADE_OUT
+        for seam in self._floor_seams:
+            top = seam - SEAM_FADE_IN - camera_y
+            if top >= sh or top + height <= 0:
+                continue
+            if self._seam_surf is None or self._seam_surf.get_width() != sw:
+                self._seam_surf = pygame.Surface((sw, height), pygame.SRCALPHA)
+                for y in range(height):
+                    if y < SEAM_FADE_IN:
+                        k = y / SEAM_FADE_IN
+                    else:
+                        k = min(1.0, (height - y) / SEAM_FADE_OUT)
+                    k = k * k * (3 - 2 * k)
+                    self._seam_surf.fill((*SEAM_COLOR, int(255 * k)), (0, y, sw, 1))
+            screen.blit(self._seam_surf, (0, top))
+
     def draw(self, screen, camera_x=0, camera_y=0):
         sw = screen.get_width()
         sh = screen.get_height()
@@ -973,6 +1071,10 @@ class GameMap:
                     ):
                         continue
                     screen.blit(image, (screen_x, screen_y))
+
+        # 1a. 樓層接縫變暗（在地板磚之前畫，所以只有缺口看得到）
+        self._draw_floor_seams(screen, camera_y)
+        self._shafts.draw_back(screen, camera_x, camera_y)
 
         # 1b. In Golden Hall & Tutorial stages, render solid floor/step slabs directly from
         # self.collisions so visual top edges match physics col_rect.top with exact 0-pixel accuracy!
@@ -1035,6 +1137,9 @@ class GameMap:
                 else:
                     pygame.draw.rect(screen, (88, 58, 32), sr)
                     pygame.draw.rect(screen, (230, 185, 95), (sr.x, sr.y, sr.width, 6))
+
+        # 1c. 豎井兩側的石框和壁燈（蓋在地板磚的斷面上）
+        self._shafts.draw_front(screen, camera_x, camera_y)
 
         # 2. Render 3-part pixel-art stone platforms (Golden Marble in main_world / sans_arena, Slate elsewhere)
         

@@ -44,6 +44,7 @@ from world_objects import (
 from ambient import CaveAmbience
 from ruins import RuinsAmbience
 from throne import ThroneAmbience
+from throne_room import ThroneRoom
 from chapel import ChapelAmbience
 import Player
 from lighting import FlashlightOverlay, DarkAreaOverlay
@@ -295,6 +296,7 @@ class Game:
         self._poison_timer = 0.0
         self._fall_peak_y = None      # 這次在空中的最高點（y 越小越高）
         self._fall_last_y = None
+        self.throne_room = ThroneRoom()  # 四樓王座房間：開門前看不到、開門演出（_load_throne_room 填）
         self.opened_doors = set()    # 打開過的門，死亡重生不清除，開新遊戲才清除
         self.zone_msg = ""           # 畫面上方的提示文字（門鎖住、開關啟動）
         self.zone_msg_timer = 0.0
@@ -912,6 +914,9 @@ class Game:
             and not self.boss_defeated.get("sans", False)
         ):
             cam_x = max(2110, cam_x)
+        if raw_dt is None and not self.throne_room.cutscene:
+            self.throne_room.inside = None       # 瞬間移動：明暗直接切換，不淡入淡出
+        cam_x = self.throne_room.clamp_camera(cam_x, self.player, max_cam_x)   # 王座房間裡外分開
 
         if raw_dt is None or not hasattr(self, "_cam_fx"):
             self._cam_fx, self._cam_fy = float(cam_x), float(cam_y)
@@ -1142,6 +1147,7 @@ class Game:
         self.dark_areas = self._load_dark_areas(zd)
         self._load_ruins(zd)
         self._load_throne(zd)
+        self._load_throne_room(zd)
         self._load_chapel(zd)
         for pad in self.bounce_pads:
             self._set_platform(pad.rect, False)
@@ -1258,7 +1264,7 @@ class Game:
         for data in self.game_map.zones_data:
             if data["zone"] in ("crumble", "pendulum", "rockfall", "pogo_orb", "ambush",
                                 "torch", "bounce", "water", "poison", "light_bridge", "sign", "dark",
-                                "cold", "leak", "corrupt", "storm", "light_shaft"):   # 另外處理（self.crumbles、self.ruins、self.throne 等）
+                                "cold", "leak", "corrupt", "storm", "light_shaft", "hidden_room"):   # 另外處理（self.crumbles、self.ruins、self.throne 等）
                 continue
             zone_key = f"{self.map_name()}:{data['id']}"
             zones.append(Zone(data, zone_key, opened=zone_key in self.opened_doors))
@@ -1400,6 +1406,88 @@ class Game:
         storms = [pygame.Rect(d["rect"]) for d in zones_data if d["zone"] == "storm"]   # 選用，沒放就不下雨
         self.throne.load(areas, focus, storms)
 
+    def _load_throne_room(self, zones_data):
+        """zones 的 zone=hidden_room（王座門左邊的房間）。沒畫就用門的左邊到地圖左邊界。"""
+        if self.throne_room.header is not None:      # 重生會再跑一次，先拿掉上一輪的石牆
+            old = self.throne_room.header
+            walls = self.game_map.collisions
+            walls[:] = [w for w in walls if w is not old]
+        door = next((z for z in self.zones if z.kind == "door" and z.requires == "has_throne_key"), None)
+        if door is None or not self.is_main_world():
+            self.throne_room.load(None, None)
+            return
+        d = door.rect
+        rect = pygame.Rect(0, 0, d.left, d.bottom)
+        drawn = next((pygame.Rect(z["rect"]) for z in zones_data if z["zone"] == "hidden_room"), None)
+        if drawn is not None:
+            if drawn.left < d.left and abs(drawn.right - d.left) <= 64 and drawn.top < d.bottom <= drawn.bottom + 64:
+                rect = pygame.Rect(drawn.left, drawn.top, d.left - drawn.left, d.bottom - drawn.top)
+            else:
+                map_warn(
+                    self.current_map_path,
+                    f"圖層 zones 的 hidden_room 沒有貼著王座門的左邊。請把矩形右邊對齊門的左邊"
+                    f"（x={d.left}）、下緣對齊門的底邊（y={d.bottom}），屬性 zone=hidden_room。"
+                    f"目前用程式預設範圍 x=0 y=0 w={d.left} h={d.bottom}。",
+                )
+        self.throne_room.load(rect, door)
+        if self.throne_room.header is not None:
+            self.game_map.collisions.append(self.throne_room.header)
+
+    def _start_throne_door_cutscene(self):
+        """王座門打開：鎖住操作，播開門演出。"""
+        p = self.player
+        p.stop_block()
+        p.velocity_x = 0.0
+        p.knockback_vel_x = 0.0
+        p.holding_move_key = False
+        p.is_dashing = False
+        p.dash_timer = 0.0
+        p.is_attacking = False
+        p.is_down_slashing = False
+        p.is_drinking = False
+        p._clear_attack_hitbox()
+        self.bullet_time_timer = 0.0
+        self.time_scale = 1.0
+        self.zoom_scale = 1.0
+        self.zone_msg_timer = 0.0                # 收掉「需要鑰匙」的提示
+        self._throne_door_x = p.pos_x
+        self.throne_room.start_cutscene(self.camera_x, self.camera_y)
+
+    def _update_throne_door_cutscene(self, raw_dt):
+        """演出中：世界暫停，只有玩家落地、特效、王座廳氣氛和鏡頭繼續動。"""
+        p = self.player
+        room = self.throne_room
+        if not p.on_ground:
+            p.update(dt=raw_dt, raw_dt=raw_dt, active_hitboxes=self.active_hitboxes,
+                     vfx_group=self.vfx_group, map_width=self.game_map.width)
+            p.pos_x = self._throne_door_x        # 按著方向鍵也不會飄走
+            p.velocity_x = 0.0
+        else:
+            p.flip = room.door.rect.centerx < p.pos_x      # 面向門
+            p.facing_right = not p.flip
+            p.animator.play("idle")
+            p._prev_anim_state = "idle"
+            image = p.animator.update_get_image(p.animation_speed["idle"], dt_scale=raw_dt * 60.0)
+            p.image = pygame.transform.flip(image, True, False) if p.flip else image
+        p.sync_boxes()
+
+        self.update_camera()                     # 先算出演出結束後鏡頭該在哪裡
+        done = room.update_cutscene(raw_dt, self.fx, self.audio)
+        self.intro_letterbox_ratio = room.letterbox()
+        self.fx.update(raw_dt)
+        for vfx in list(self.vfx_group):
+            vfx.update(raw_dt)
+        for hb in list(self.active_hitboxes):
+            hb.update(raw_dt)
+        if not done:
+            cx, cy = room.cutscene_camera(self.camera_x, self.camera_y)
+            self._cam_fx, self._cam_fy = cx, cy
+            self.camera_x, self.camera_y = int(round(cx)), int(round(cy))
+        w, h = self.world_surface.get_size()
+        self.throne.update(raw_dt, self.camera_x, self.camera_y, w, h, p,
+                           self.zones, self.triggers, fx=self.fx)
+        self.hud.update(raw_dt)
+
     def _load_chapel(self, zones_data):
         """zones 的 zone=light_shaft（教堂窗光）。boss2_arena 沒畫的話，用背景三扇窗的預設位置。"""
         shafts = [pygame.Rect(d["rect"]) for d in zones_data if d["zone"] == "light_shaft"]
@@ -1502,6 +1590,7 @@ class Game:
             w, h = self.world_surface.get_size()
             self.throne.update(dt, self.camera_x, self.camera_y, w, h, self.player,
                                self.zones, self.triggers, fx=self.fx)
+        self.throne_room.update(raw_dt)
         # 三樓積水（zone=leak 下緣）：站在上面就濕滑
         p = self.player
         p.slippery = bool(p.on_ground and self.ruins.puddle_at(p.pos_x, p.pos_y))
@@ -1623,11 +1712,15 @@ class Game:
             zone.opened = True
             self.opened_doors.add(zone.zone_key)
             self._update_zone_walls()
-            self.audio.play_sfx("checkpoint_heal")
+            if zone is self.throne_room.door:
+                self._start_throne_door_cutscene()
+            else:
+                self.audio.play_sfx("checkpoint_heal")
             print(f"[Zone] Door opened: {zone.zone_key}")
         else:
             self._show_zone_message(zone.locked_text)
-            self.audio.play_sfx("prompt_pop")
+            zone.shake_timer = 0.25          # 門晃一下
+            self.audio.play_sfx("block")
         zone.can_interact = False        # 下一幀 update 會重新計算
 
     def _build_chests(self):
@@ -1678,6 +1771,7 @@ class Game:
                     portrait_path=data.get("portrait"),
                     npc_type=data.get("type", "talk"),
                     npc_id=data.get("npc_id", ""),
+                    **data.get("anim", {}),
                 )
             )
         for n in npcs:
@@ -2484,6 +2578,7 @@ class Game:
                         and not self.is_boss_intro_active()
                         and not self.rift_cutscene_active
                         and not self.basement_intro_active
+                        and not self.throne_room.cutscene
                     ):
                         if event.key == pygame.K_e:
                             self.handle_interact_key()
@@ -2514,6 +2609,7 @@ class Game:
                     and not self.is_boss_intro_active()
                     and not self.rift_cutscene_active
                     and not self.basement_intro_active
+                    and not self.throne_room.cutscene
                 ):
                     if event.button == 1:
                         keys = pygame.key.get_pressed()
@@ -2876,6 +2972,10 @@ class Game:
             self._update_basement_intro(raw_dt)
             return
 
+        if self.throne_room.cutscene:
+            self._update_throne_door_cutscene(raw_dt)
+            return
+
         # Shop open: freeze the whole game world, only the shop & HUD keep updating
         if self.shop.active:
             self.shop.update(raw_dt)
@@ -3227,6 +3327,7 @@ class Game:
                 chest.draw(
                     self.world_surface, self.camera_x, self.camera_y, self.font_prompt
                 )
+            self.throne_room.draw_wall(self.world_surface, self.camera_x, self.camera_y)
             for zone in self.zones:
                 zone.draw(
                     self.world_surface, self.camera_x, self.camera_y, self.font_prompt
@@ -3421,6 +3522,12 @@ class Game:
             # 7e. 彈跳蘑菇的提示框（zones 的 zone=bounce 有填 text 的才有）
             for pad in self.bounce_pads:
                 pad.draw_hint(self.world_surface, self.camera_x, self.camera_y, self.font_prompt)
+            # 7f. 王座房間：看不到的那一邊蓋黑、開門演出的光和灰塵
+            self.throne_room.draw_shadow(self.world_surface, self.camera_x, self.camera_y)
+            if self.throne_room.sealed:          # 提示框比門寬，重畫一次才不會被黑影切掉
+                self.throne_room.door.draw_prompt(
+                    self.world_surface, self.camera_x, self.camera_y, self.font_prompt
+                )
 
             # 8. Floating combat feedback text above Player (Tutorial only to keep Boss combat clean!)
             if self.is_tutorial and self.player.status_timer > 0.0 and self.player.status_text:
@@ -3501,8 +3608,9 @@ class Game:
                 self.minimap.draw(
                     self.screen, self.game_map, self.player, self.camera_x, self.camera_y,
                     lifts=self.lifts, crumbles=self.crumbles + self.light_bridges,
-                    torches=self.torches,
+                    torches=self.torches, hidden=self.throne_room.hidden_rects(),
                 )
+            self.throne_room.draw_title(self.screen, self.hud.font_big)
 
             if self.tutorial_manager is not None:
                 self.tutorial_manager.draw_hud_banner(self.screen, self.hud)

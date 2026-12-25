@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<map version="1.10" tiledversion="1.12.2" orientation="orthogonal" renderorder="right-down" width="400" height="190" tilewidth="16" tileheight="16" infinite="0" nextlayerid="58" nextobjectid="235">
+<map version="1.10" tiledversion="1.12.2" orientation="orthogonal" renderorder="right-down" width="400" height="190" tilewidth="16" tileheight="16" infinite="0" nextlayerid="58" nextobjectid="236">
  <imagelayer id="23" name="1f" offsetx="-48" offsety="2080">
   <image source="../Background/Gemini_Generated_Image_8oir3f8oir3f8oir.jpg" width="1680" height="713"/>
  </imagelayer>
@@ -31,19 +31,19 @@
   <image source="../Background/golden_hall.jpg" width="1432" height="713"/>
  </imagelayer>
  <imagelayer id="44" name="3f" offsetx="-80" offsety="688">
-  <image source="../Background/Gemini_Generated_Image_e09cb29afb2d453c (2).jpeg" width="1679" height="713"/>
+  <image source="../Background/3f.jpeg" width="1679" height="713"/>
  </imagelayer>
  <imagelayer id="46" name="3f" offsetx="2736" offsety="688">
-  <image source="../Background/Gemini_Generated_Image_e09cb29afb2d453c (2).jpeg" width="1679" height="713"/>
+  <image source="../Background/3f.jpeg" width="1679" height="713"/>
  </imagelayer>
  <imagelayer id="45" name="3f" offsetx="1344" offsety="688">
-  <image source="../Background/Gemini_Generated_Image_e09cb29afb2d453c (2).jpeg" width="1679" height="713"/>
+  <image source="../Background/3f.jpeg" width="1679" height="713"/>
  </imagelayer>
  <imagelayer id="47" name="3f" offsetx="4160" offsety="688">
-  <image source="../Background/Gemini_Generated_Image_e09cb29afb2d453c (2).jpeg" width="1679" height="713"/>
+  <image source="../Background/3f.jpeg" width="1679" height="713"/>
  </imagelayer>
  <imagelayer id="48" name="3f" offsetx="5584" offsety="688">
-  <image source="../Background/Gemini_Generated_Image_e09cb29afb2d453c (2).jpeg" width="1679" height="713"/>
+  <image source="../Background/3f.jpeg" width="1679" height="713"/>
  </imagelayer>
  <imagelayer id="49" name="4f" offsetx="-80" offsety="0">
   <image source="../Background/4f.jpeg" width="1679" height="713"/>
@@ -219,7 +219,7 @@
     <property name="target" value="boss3_arena.tmx"/>
    </properties>
   </object>
-  <object id="113" name="To Final Boss" x="720" y="496" width="96" height="128">
+  <object id="113" name="To Final Boss" x="256" y="496" width="96" height="128">
    <properties>
     <property name="require_boss" value="boss3"/>
     <property name="spawn_x" type="int" value="280"/>
@@ -248,10 +248,10 @@
     <property name="one_way" type="bool" value="true"/>
    </properties>
   </object>
-  <object id="189" name="Throne Dais" x="960" y="560" width="300" height="64"/>
+  <object id="189" name="Throne Dais" x="528" y="560" width="300" height="64"/>
  </objectgroup>
  <objectgroup id="56" name="start">
-  <object id="112" x="192" y="2656" width="48" height="48">
+  <object id="112" x="48" y="2656" width="48" height="48">
    <properties>
     <property name="name" value="start"/>
    </properties>
@@ -308,7 +308,7 @@
     <property name="order" type="int" value="10"/>
    </properties>
   </object>
-  <object id="234" x="1352" y="528" width="56" height="96">
+  <object id="234" x="1408" y="528" width="56" height="96">
    <properties>
     <property name="order" type="int" value="11"/>
    </properties>
@@ -351,15 +351,9 @@
     <property name="coins" type="int" value="40"/>
    </properties>
   </object>
-  <object id="186" name="Throne Chest" x="928" y="592" width="32" height="32">
-   <properties>
-    <property name="chest_id" value="f4_throne"/>
-    <property name="coins" type="int" value="100"/>
-   </properties>
-  </object>
  </objectgroup>
  <objectgroup id="55" name="zones">
-  <object id="108" x="3888" y="480" width="96" height="144">
+  <object id="108" x="1056" y="480" width="96" height="144">
    <properties>
     <property name="locked_text" value="You need the Throne Key."/>
     <property name="requires" value="has_throne_key"/>
@@ -574,7 +568,7 @@
     <property name="zone" value="ambush"/>
    </properties>
   </object>
-  <object id="198" name="Throne Wall" x="832" y="400" width="48" height="224">
+  <object id="198" name="Throne Wall" x="400" y="400" width="48" height="224">
    <properties>
     <property name="hits" type="int" value="5"/>
     <property name="zone" value="breakable"/>
@@ -620,13 +614,13 @@
     <property name="zone" value="ambush"/>
    </properties>
   </object>
-  <object id="224" x="-64" y="2000" width="6432" height="144">
+  <object id="224" x="-64" y="2000" width="6240" height="144">
    <properties>
     <property name="darkness" type="int" value="80"/>
     <property name="zone" value="dark"/>
    </properties>
   </object>
-  <object id="225" name="F3 Cold" x="-96" y="784" width="6496" height="528">
+  <object id="225" name="F3 Cold" x="-96" y="784" width="6288" height="528">
    <properties>
     <property name="zone" value="cold"/>
    </properties>
@@ -666,7 +660,7 @@
     <property name="zone" value="leak"/>
    </properties>
   </object>
-  <object id="232" name="F4 Corrupt" x="0" y="0" width="6400" height="624">
+  <object id="232" name="F4 Corrupt" x="-96" y="0" width="6288" height="624">
    <properties>
     <property name="zone" value="corrupt"/>
    </properties>
@@ -676,17 +670,28 @@
     <property name="zone" value="storm"/>
    </properties>
   </object>
+  <object id="235" name="Throne Room" x="0" y="0" width="1056" height="624">
+   <properties>
+    <property name="zone" value="hidden_room"/>
+   </properties>
+  </object>
  </objectgroup>
  <objectgroup id="40" name="npcs">
-  <object id="114" name="Butler" x="300" y="2640" width="40" height="64">
+  <object id="114" name="Butler" x="112" y="2640" width="40" height="64">
    <properties>
+    <property name="frames" type="int" value="6"/>
     <property name="npc_id" value="butler"/>
+    <property name="rows" type="int" value="2"/>
+    <property name="sprite" value="assets/npcs/rabbit.png"/>
     <property name="type" value="talk"/>
    </properties>
   </object>
   <object id="70" name="Merchant" x="3860" y="2640" width="40" height="64">
    <properties>
+    <property name="frames" type="int" value="6"/>
     <property name="npc_id" value="merchant"/>
+    <property name="rows" type="int" value="2"/>
+    <property name="sprite" value="assets/npcs/hat_slime.png"/>
     <property name="type" value="shop"/>
    </properties>
   </object>
@@ -698,7 +703,11 @@
   </object>
   <object id="115" name="Librarian" x="912" y="1936" width="40" height="64">
    <properties>
+    <property name="faces_left" type="bool" value="true"/>
+    <property name="frames" type="int" value="6"/>
     <property name="npc_id" value="librarian"/>
+    <property name="rows" type="int" value="2"/>
+    <property name="sprite" value="assets/npcs/cloak.png"/>
     <property name="type" value="talk"/>
    </properties>
   </object>
@@ -710,13 +719,17 @@
   </object>
   <object id="187" name="Merchant" x="3520" y="560" width="40" height="64">
    <properties>
+    <property name="frames" type="int" value="6"/>
     <property name="npc_id" value="merchant"/>
+    <property name="rows" type="int" value="2"/>
+    <property name="sprite" value="assets/npcs/hat_slime.png"/>
     <property name="type" value="shop"/>
    </properties>
   </object>
-  <object id="202" name="Old King" x="1090" y="496" width="40" height="64">
+  <object id="202" name="Old King" x="576" y="496" width="40" height="64">
    <properties>
     <property name="npc_id" value="old_king"/>
+    <property name="sprite" value="assets/npcs/old_king.png"/>
     <property name="type" value="talk"/>
    </properties>
   </object>

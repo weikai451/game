@@ -156,6 +156,34 @@ def _fit(surface, max_w, max_h):
     return pygame.transform.scale(surface, new_size)
 
 
+def _slice_frames(sheet, frames, rows, row):
+    """
+    把動畫圖切成一格一格（frames 欄 × rows 列，取第 row 列，從 1 開始數）。
+    每格依角色的左右中心對齊（圖裡位置飄一點也不會抖），上下位置保留，跳起來的動作才看得出來。
+    整列都是空白時回傳空 list。
+    """
+    cw, ch = sheet.get_width() // frames, sheet.get_height() // rows
+    if cw <= 0 or ch <= 0:
+        return []
+    cells = []
+    for i in range(frames):
+        cell = sheet.subsurface((i * cw, (row - 1) * ch, cw, ch))
+        box = cell.get_bounding_rect(min_alpha=40)
+        if box.width > 0 and box.height > 0:
+            cells.append((cell, box))
+    if not cells:
+        return []
+    top = min(b.top for _, b in cells)
+    bottom = max(b.bottom for _, b in cells)
+    width = max(b.width for _, b in cells)
+    result = []
+    for cell, box in cells:
+        frame = pygame.Surface((width, bottom - top), pygame.SRCALPHA)
+        frame.blit(cell, ((width - box.width) // 2, box.top - top), box)
+        result.append(frame)
+    return result
+
+
 def _palette_for(name):
     """Stable per-name colours so different placeholder NPCs look different."""
     seed = zlib.crc32(str(name).encode("utf-8"))
@@ -226,6 +254,8 @@ class NPC(pygame.sprite.Sprite):
     - rect: world rect whose midbottom sits on the ground.
     - lines: dialogue lines (list[str]) shown in the shared DialogueBox.
     - sprite_path / portrait_path: optional images; missing files fall back to a pixel placeholder.
+    - frames / rows / row / fps: sprite 是動畫圖時的欄數、列數、播第幾列、每秒幾格（frames=1 就是單張圖）。
+    - faces_left: 圖裡的角色原本面向左邊時設 True。
     - on_finish: optional callback called when the conversation closes.
     - npc_type: "talk" or "shop" (shop NPCs open the shop after talking).
     """
@@ -240,6 +270,11 @@ class NPC(pygame.sprite.Sprite):
         on_finish=None,
         npc_type="talk",
         npc_id="",
+        frames=1,
+        rows=1,
+        row=1,
+        fps=6.0,
+        faces_left=False,
     ):
         super().__init__()
         self.name = str(name or "???")
@@ -259,18 +294,26 @@ class NPC(pygame.sprite.Sprite):
 
         # World sprite (fitted to rect height, aligned to rect midbottom)
         loaded = _load_image(sprite_path)
+        self.fps = fps
+        sources = []
         if loaded is not None:
-            self.image = _fit(loaded, max(self.rect.width * 3, 1), self.rect.height)
+            sources = _slice_frames(loaded, frames, rows, row) if frames > 1 or rows > 1 else []
+            sources = sources or [loaded]
+            if faces_left:
+                sources = [pygame.transform.flip(s, True, False) for s in sources]
+            self.frames = [_fit(s, max(self.rect.width * 3, 1), self.rect.height) for s in sources]
+            self.image = self.frames[0]
         else:
             self.image = _draw_placeholder_figure(
                 self.rect.width, self.rect.height, self.name, self.npc_type == "shop",
                 is_king=self.npc_id == "old_king",
             )
-        self.image_flipped = pygame.transform.flip(self.image, True, False)
+            self.frames = [self.image]
+        self.frames_flipped = [pygame.transform.flip(f, True, False) for f in self.frames]
 
         # Dialogue portrait: explicit portrait image, else the world sprite scaled up.
         # Always a Surface, so the DialogueBox never falls back to the Sans portrait.
-        portrait_src = _load_image(portrait_path) or self.image
+        portrait_src = _load_image(portrait_path) or (sources[0] if sources else self.image)
         self.portrait = _fit(portrait_src, *PORTRAIT_MAX_SIZE)
 
     def get_lines(self, flags):
@@ -302,9 +345,10 @@ class NPC(pygame.sprite.Sprite):
     def draw(self, screen, camera_x, camera_y, font, show_prompt=True):
         if not self.visible:
             return
-        img = self.image if self.facing_right else self.image_flipped
-        # Gentle 1px idle breathing bob
-        bob = 1 if math.sin(self.anim_timer * 2.6) > 0.6 else 0
+        images = self.frames if self.facing_right else self.frames_flipped
+        img = images[int(self.anim_timer * self.fps) % len(images)]
+        # 單張圖：上下動 1px 當呼吸；有動畫的就不用
+        bob = 1 if len(images) == 1 and math.sin(self.anim_timer * 2.6) > 0.6 else 0
         if self.npc_id == "old_king":
             # 國王鬼魂：離地飄著、慢慢上下浮動，透明度忽明忽暗
             bob = -6 + int(round(math.sin(self.anim_timer * 1.8) * 3))

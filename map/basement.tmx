@@ -277,7 +277,10 @@
   </object>
   <object id="12" name="Merchant" x="2432" y="1296" width="40" height="64">
    <properties>
+    <property name="frames" type="int" value="6"/>
     <property name="npc_id" value="basement_merchant"/>
+    <property name="rows" type="int" value="2"/>
+    <property name="sprite" value="assets/npcs/hat_slime.png"/>
     <property name="type" value="shop"/>
    </properties>
   </object>
