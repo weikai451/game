@@ -199,7 +199,21 @@ class Vergil(BaseBoss):
         self.waiting_for_dialogue = False
         self.invincible = False
         self._bgm_started_this_fight = False
+        if get_audio().current_bgm not in (None, "vergil_theme"):
+            get_audio().stop_bgm(fadeout_ms=500)
         self.change_state(BossState.INTRO)
+
+    def skip_intro_to_fight(self):
+        """Safe ESC skip during Vergil intro/title card: guarantees vergil_theme starts one-shot."""
+        self.waiting_for_dialogue = False
+        self.invincible = False
+        self.title_card_active = False
+        self.title_card_timer = 0.0
+        self.intro_progress = 1.0
+        if not self._bgm_started_this_fight:
+            self._bgm_started_this_fight = True
+            get_audio().play_bgm("vergil_theme", volume=0.40, loops=-1)
+        self.change_state(BossState.IDLE)
 
     def change_state(self, new_state, cooldown_duration=0.55):
         self._clear_melee_hitbox()

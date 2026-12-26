@@ -23,6 +23,7 @@ class AudioManager:
         # Player Movement & Damage
         "footstep": (0.28, 230),
         "jump": (0.42, 90),
+        "drop_down": (0.45, 110),
         "land": (0.45, 110),
         "dash": (0.56, 120),
         "heal_flask": (0.72, 200),
@@ -56,13 +57,24 @@ class AudioManager:
 
     # Registered BGM tracks: canonical_key -> (candidate_filename_stems, default_base_vol)
     BGM_TRACKS = {
+        "menu_theme": (("menu_theme",), 0.35),
+        "tutorial_theme": (("tutorial_theme",), 0.30),
+        "world_theme": (("world_theme",), 0.56),
+        "bgm_rift_enforcer": (("rift_enforcer_theme",), 0.38),
         "sans_theme": (("sans_theme",), 0.32),
         "vergil_theme": (("vergil_theme",), 0.40),
         "bgm_mohg": (("mohg_theme", "Mohg-Lord-of-Blood"), 0.42),
+        "bgm_final_battle": (
+            ("hopes_and_dreams", "Hopes-And-Dreams-UNDERTALE-Soundtrack-Toby-Fox"),
+            0.44,
+        ),
     }
     BGM_ALIASES = {
+        "rift_enforcer_theme": "bgm_rift_enforcer",
         "mohg_theme": "bgm_mohg",
         "Mohg-Lord-of-Blood": "bgm_mohg",
+        "hopes_and_dreams": "bgm_final_battle",
+        "Hopes-And-Dreams-UNDERTALE-Soundtrack-Toby-Fox": "bgm_final_battle",
         "bgm_sans": "sans_theme",
         "bgm_vergil": "vergil_theme",
     }
@@ -128,8 +140,8 @@ class AudioManager:
                 0.0, min(1.0, self._current_bgm_base_vol * self.master_volume * self.bgm_volume)
             )
             pygame.mixer.music.set_volume(bgm_vol)
-        except Exception:
-            pass
+        except pygame.error as exc:
+            print(f"[AudioManager] Warning: failed setting BGM volume: {exc}")
 
     def _load_all_sfx(self):
         for name, (vol, _) in self.SFX_CONFIG.items():
@@ -206,8 +218,29 @@ class AudioManager:
             print(f"[AudioManager] Playing BGM: {path} (base_vol={base_vol:.2f})")
             return True
         except Exception as exc:
-            print(f"[AudioManager] Failed playing BGM {path}: {exc}")
+            if canonical not in self._warned_missing_bgm:
+                self._warned_missing_bgm.add(canonical)
+                extra = ""
+                try:
+                    with open(path, "rb") as _f:
+                        if b"ftyp" in _f.read(16):
+                            extra = " (File has M4A/MP4 container bytes; please transcode to real OGG Vorbis / MP3 / WAV, not just rename extension.)"
+                except OSError:
+                    pass
+                print(f"[AudioManager] Failed playing BGM '{canonical}' ({path}): {exc}{extra}. Continuing silently.")
             return False
+
+    def set_current_bgm_base_volume(self, base_vol: float):
+        """Smoothly adjust current BGM's base volume (e.g. Rift Enforcer Half-HP Overdrive boost) without restarting."""
+        if not self.enabled or self.current_bgm is None:
+            return
+        self._current_bgm_base_vol = max(0.0, min(1.0, float(base_vol)))
+        try:
+            pygame.mixer.music.set_volume(
+                max(0.0, min(1.0, self._current_bgm_base_vol * self.master_volume * self.bgm_volume))
+            )
+        except pygame.error as exc:
+            print(f"[AudioManager] Warning: failed updating BGM base volume: {exc}")
 
     def stop_bgm(self, fadeout_ms=900):
         """Smoothly fade out and stop any active BGM."""
@@ -219,8 +252,8 @@ class AudioManager:
                     pygame.mixer.music.fadeout(fadeout_ms)
                 else:
                     pygame.mixer.music.stop()
-            except Exception:
-                pass
+            except pygame.error as exc:
+                print(f"[AudioManager] Warning: failed stopping BGM: {exc}")
         self.current_bgm = None
 
 

@@ -4,4 +4,8 @@ saves/
 backups/
 logs/
 tests/screenshots/
+tests/tmp_saves/
+promo/raw/
+promo/frames/
+
 

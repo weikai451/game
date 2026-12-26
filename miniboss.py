@@ -332,6 +332,7 @@ class BaseMiniboss(BaseBoss):
         self.anim_timer = 0.0
         self.telegraph_ratio = 0.0
         self.dying_duration = 0.78
+        self._bgm_started_this_fight = False
         self._last_vfx_group = None
 
         self.image = pygame.Surface((collision_size[0] + 56, collision_size[1] + 22), pygame.SRCALPHA)
@@ -363,6 +364,9 @@ class BaseMiniboss(BaseBoss):
         self.intro_progress = 0.05
         self.face_target()
         get_audio().play_sfx("encounter")
+        if not self._bgm_started_this_fight:
+            self._bgm_started_this_fight = True
+            get_audio().play_bgm("bgm_rift_enforcer", loops=-1)
 
     def sync_boxes(self):
         anchor_x = int(round(self.pos_x))
@@ -384,6 +388,9 @@ class BaseMiniboss(BaseBoss):
         super().begin_death_sequence()
         self.pending_death_hitstop = 0.12
         self.pending_screen_shake = 0.35
+        self._bgm_started_this_fight = False
+        if get_audio().current_bgm == "bgm_rift_enforcer":
+            get_audio().stop_bgm(fadeout_ms=900)
         get_audio().play_sfx("jce_shatter")
         get_audio().play_sfx("level_clear")
 
@@ -406,6 +413,7 @@ class BaseMiniboss(BaseBoss):
         self.intro_progress = 0.0
         self.stagger_timer = 0.0
         self.telegraph_ratio = 0.0
+        self._bgm_started_this_fight = False
         self._rebuild_visual()
         self.sync_boxes()
 
@@ -531,12 +539,14 @@ class RiftEnforcer(BaseMiniboss):
         if self.target is None or not self.target.alive():
             return
 
-        # Half-HP crimson rift overdrive burst
+        # Half-HP crimson rift overdrive burst (keep BGM seamless + slight intensity boost!)
         if not self.overdrive_triggered and self.is_overdrive:
             self.overdrive_triggered = True
             self.enrage_anim_timer = 0.42
             self.pending_screen_shake = max(self.pending_screen_shake, 0.28)
             get_audio().play_sfx("vergil_teleport")
+            if get_audio().current_bgm == "bgm_rift_enforcer":
+                get_audio().set_current_bgm_base_volume(0.45)
         if self.enrage_anim_timer > 0.0:
             self.enrage_anim_timer = max(0.0, self.enrage_anim_timer - dt)
 

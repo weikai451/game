@@ -241,6 +241,26 @@ def load_slot(slot_id: int) -> Tuple[str, Optional[Dict[str, Any]]]:
                 world["altar_choice"] = "none"
         if "throne_room_unlocked" not in world:
             world["throne_room_unlocked"] = bool(vergil_def)
+
+        # Track which key actually unlocked 4F Throne Room ('none' | 'throne_key' | 'flesh_key')
+        raw_unlocked_by = world.get("throne_room_unlocked_by")
+        if raw_unlocked_by not in ("none", "throne_key", "flesh_key"):
+            if bool(world.get("throne_room_unlocked", False)):
+                if world.get("altar_choice") == "sacrifice" or world.get("throne_key_state") == "flesh_key":
+                    world["throne_room_unlocked_by"] = "flesh_key"
+                else:
+                    world["throne_room_unlocked_by"] = "throne_key"
+            else:
+                world["throne_room_unlocked_by"] = "none"
+
+        valid_endings = ("normal", "blood_kingdom", "true")
+        raw_endings = world.get("endings_unlocked")
+        if isinstance(raw_endings, list):
+            world["endings_unlocked"] = [str(e) for e in raw_endings if str(e) in valid_endings]
+        else:
+            world["endings_unlocked"] = []
+        raw_last = str(world.get("last_ending", "") or "")
+        world["last_ending"] = raw_last if raw_last in valid_endings else ""
     return STATUS_VALID, data
 
 

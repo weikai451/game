@@ -85,8 +85,8 @@ def _get_pogo_orb_sprite():
             raw = pygame.image.load(path).convert_alpha()
             _POGO_ORB_SPRITE = pygame.transform.scale(raw, (44, 44))
             return _POGO_ORB_SPRITE
-        except Exception:
-            pass
+        except (pygame.error, OSError) as exc:
+            print(f"[WorldObjects] Warning: failed loading pogo orb sprite '{path}': {exc}")
     surf = pygame.Surface((44, 44), pygame.SRCALPHA)
     pygame.draw.circle(surf, (0, 216, 255), (22, 22), 18)
     pygame.draw.circle(surf, (230, 252, 255), (22, 22), 10)

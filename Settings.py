@@ -31,8 +31,8 @@ def get_pixel_font(size: int) -> pygame.font.Font:
             try:
                 font_obj = pygame.font.Font(path, size)
                 break
-            except Exception:
-                pass
+            except (pygame.error, OSError) as exc:
+                print(f"[Settings] Warning: failed loading pixel font '{path}': {exc}")
 
     if font_obj is None:
         font_obj = pygame.font.SysFont(None, size)

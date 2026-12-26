@@ -683,7 +683,8 @@ class GameMap:
 
     def get_camera_offset(self, target_rect, screen_width, screen_height):
         camera_x = target_rect.centerx - screen_width // 2
-        camera_y = target_rect.centery - screen_height // 2
+        # Scheme B: 3/4 vertical framing line (player feet at 3/4 screen height for open overhead sightlines)
+        camera_y = target_rect.bottom - round(screen_height * 0.75)
 
         max_camera_x = max(0, self.width - screen_width)
         max_camera_y = max(0, self.height - screen_height)

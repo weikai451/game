@@ -141,6 +141,22 @@ from minimap import Minimap
 from throne_room import ThroneRoom
 from ruins_fx import RuinsAmbience
 from throne_fx import ThroneAmbience
+from endings import (
+    EndingCutsceneController,
+    determine_ending_route,
+    draw_ending_screen,
+    VALID_ENDINGS,
+)
+from final_battle import (
+    FinalArenaMap,
+    SansAlly,
+    FinalBattleRetryModal,
+    spawn_ascended_mohg,
+    FINAL_ARENA_LEFT_X,
+    FINAL_ARENA_RIGHT_X,
+    FINAL_ARENA_CEILING_Y,
+    FINAL_ARENA_FLOOR_Y,
+)
 
 # Basement intro: player spawns this many px above the floor and drops in
 BASEMENT_DROP_HEIGHT = 160.0
@@ -234,6 +250,10 @@ MOHG_TRIGGER_X = 460.0
 MOHG_BARRIER_W = 28
 MOHG_SPAWN_POS = (1160.0, 656.0)
 MOHG_WAYGATE_SAFE_RETURN = ("map/basement.tmx", (180.0, 1360.0))
+
+# Scheme B Smooth Camera (dt-independent exponential damping fused with all local arena clamps)
+CAMERA_FOLLOW_X = 10.0
+CAMERA_FOLLOW_Y = 6.0
 
 
 class Game:
@@ -348,6 +368,7 @@ class Game:
         self.menu_fade_active = False
         self.menu_fade_alpha = 0.0
         self.menu_fade_action = None
+        self._fullscreen_fx_surf = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
         self.pause_menu = Menu(
             "PAUSED",
             ["BACK TO GAME", "RESTART", "MAIN MENU", "QUIT"],
@@ -362,6 +383,10 @@ class Game:
         # Camera offset & zoom state
         self.camera_x = 0
         self.camera_y = 0
+        self._cam_fx = 0.0
+        self._cam_fy = 0.0
+        self._transition_dt_guard = False
+        self._sans_walkin_target_x = None
         self.zoom_scale = 1.0
         self.zoom_focus_world = [WIDTH / 2.0, HEIGHT / 2.0]
 
@@ -415,7 +440,18 @@ class Game:
         self.waygate_modal = WaygateConfirmModal()
         self.altar_modal = AltarChoiceModal()
         self.altar_choice = "none"       # "none" | "sacrifice" | "polish"
-        self.ending_variant = "polish"   # "polish" | "sacrifice"
+        self.ending_variant = "normal"   # "normal" | "blood_kingdom" | "true"
+        self.throne_room_unlocked_by = "none"  # "none" | "throne_key" | "flesh_key"
+        self.endings_unlocked = []
+        self.last_ending = ""
+        self.ending_cutscene = EndingCutsceneController()
+        self.final_arena_map = None
+        self.final_sans_ally = None
+        self.final_mohg_boss = None
+        self.final_battle_bgm_started = False
+        self.final_battle_victory_triggered = False
+        self.final_retry_modal = FinalBattleRetryModal()
+        self._pause_return_state = State.PLAYING
         self.mohg_encounter_started = False
         self.mohg_bgm_started = False
         self.mohg_intro_seen = False
@@ -496,15 +532,15 @@ class Game:
         """
         try:
             pygame.key.stop_text_input()
-        except Exception:
-            pass
+        except (pygame.error, AttributeError) as exc:
+            print(f"[Main] Warning: stop_text_input unavailable: {exc}")
         if sys.platform == "win32":
             try:
                 hwnd = pygame.display.get_wm_info().get("window")
                 if hwnd:
                     ctypes.windll.imm32.ImmAssociateContext(hwnd, 0)
-            except Exception:
-                pass
+            except (OSError, AttributeError, pygame.error) as exc:
+                print(f"[Main] Warning: Windows IME detach failed: {exc}")
 
     # ------------------------------------------------------------------
     # Map, Floor Height Lookup, Checkpoints, Portals & Enemy Reset
@@ -628,12 +664,16 @@ class Game:
             self.inventory_ui.open_flag = False
         if hasattr(self, "minimap") and self.minimap is not None:
             self.minimap.close_enlarged()
+        if hasattr(self, "final_retry_modal") and self.final_retry_modal is not None:
+            self.final_retry_modal.close()
+        if hasattr(self, "ending_cutscene") and self.ending_cutscene is not None:
+            self.ending_cutscene.active = False
         if getattr(self, "in_menu_name", False):
             self.in_menu_name = False
             try:
                 pygame.key.stop_text_input()
-            except Exception:
-                pass
+            except (pygame.error, AttributeError) as exc:
+                print(f"[Main] Warning: stop_text_input failed in overlay cleanup: {exc}")
         self.save_panel_open = False
         self.pending_save_checkpoint = None
         if self.blood_altar is not None:
@@ -1139,8 +1179,8 @@ class Game:
         self.respawn_regular_enemies()
 
         if self.is_sans_arena():
-            if self.boss_defeated.get("sans", False):
-                # Sans is already defeated — NEVER resurrect him on Checkpoint respawn!
+            if self.is_sans_resolved():
+                # Sans is already defeated or spared — NEVER resurrect him on Checkpoint respawn!
                 self.boss = None
                 self.spawn_boss_victory_checkpoint()
                 self.audio.stop_bgm(fadeout_ms=400)
@@ -1543,6 +1583,7 @@ class Game:
             max_cam_y = max(0, self.game_map.height - HEIGHT)
             self.camera_x = int(max(0, min(max_cam_x, round(cx))))
             self.camera_y = int(max(0, min(max_cam_y, round(cy))))
+            self._cam_fx, self._cam_fy = float(self.camera_x), float(self.camera_y)
         else:
             self.intro_letterbox_ratio = 0.0
         for vfx in list(self.vfx_group):
@@ -1722,39 +1763,21 @@ class Game:
             self.hud.boss = self.boss
             self.hud.boss_display_hp = float(self.boss.boss_health)
 
-    def update_camera(self, raw_dt=1 / 60):
-        # During Boss INTRO cutscene, smoothly pan & lock camera onto the Boss;
-        # Otherwise smoothly follow player within map / active arena bounds.
+    def update_camera(self, raw_dt=None):
+        """
+        Scheme B Smooth Camera:
+        - `raw_dt=None`: instant snap (new game, map switch, respawn, final battle init).
+        - `raw_dt>0`: dt-independent floating-point exponential smoothing (`_cam_fx / _cam_fy`)
+          with integer rounding (`int(round(...))`) to prevent pixel jitter & battle snap teleports.
+        - Preserves ALL local arena locks (Vestibule, Sans, Mohg, Vergil, 4F Throne Room, Final Battle).
+        """
         max_cam_x = max(0, self.game_map.width - WIDTH)
         max_cam_y = max(0, self.game_map.height - HEIGHT)
 
-        if self.is_boss_intro_active() and self.boss is not None:
-            # Behind the opaque white Title Card, settle camera seamlessly into the locked arena frame
-            if (
-                self.is_main_world()
-                and getattr(self.boss, "title_card_active", False)
-                and getattr(self.boss, "title_card_timer", 0.0) >= 0.30
-            ):
-                player_rect = getattr(self.player, "collision_rect", self.player.rect)
-                cam_x, cam_y = self.game_map.get_camera_offset(player_rect, WIDTH, HEIGHT)
-                min_cam_x = int(SANS_ARENA_LEFT_X)
-                max_arena_cam_x = max(
-                    min_cam_x,
-                    int(SANS_ARENA_RIGHT_X + SANS_ARENA_BARRIER_W - WIDTH),
-                )
-                self.camera_x = max(min_cam_x, min(max_arena_cam_x, cam_x))
-                self.camera_y = cam_y
-                return
-            boss_rect = getattr(self.boss, "hurtbox", self.boss.rect)
-            target_x = max(0.0, min(float(max_cam_x), float(boss_rect.centerx - WIDTH // 2)))
-            target_y = max(0.0, min(float(max_cam_y), float(boss_rect.centery - HEIGHT // 2)))
-            lerp_k = min(1.0, raw_dt * 8.0)
-            self.camera_x = int(round(self.camera_x + (target_x - self.camera_x) * lerp_k))
-            self.camera_y = int(round(self.camera_y + (target_y - self.camera_y) * lerp_k))
-            return
-
         player_rect = getattr(self.player, "collision_rect", self.player.rect)
-        cam_x, cam_y = self.game_map.get_camera_offset(player_rect, WIDTH, HEIGHT)
+        base_cam_x, base_cam_y = self.game_map.get_camera_offset(player_rect, WIDTH, HEIGHT)
+
+        # Apply active arena / room camera bounds to the player-centered base target
         if (
             self.is_vergil_arena()
             and self.vergil_encounter_started
@@ -1765,7 +1788,7 @@ class Game:
                 min_cam_x,
                 min(max_cam_x, int(VERGIL_ARENA_RIGHT_X - WIDTH + 112)),
             )
-            cam_x = max(min_cam_x, min(max_arena_cam_x, cam_x))
+            base_cam_x = max(min_cam_x, min(max_arena_cam_x, base_cam_x))
         elif (
             self.is_vestibule()
             and self.miniboss_encounter_started
@@ -1776,21 +1799,63 @@ class Game:
                 min_cam_x,
                 int(VESTIBULE_ARENA_RIGHT_X + VESTIBULE_BARRIER_W - WIDTH),
             )
-            cam_x = max(min_cam_x, min(max_arena_cam_x, cam_x))
+            base_cam_x = max(min_cam_x, min(max_arena_cam_x, base_cam_x))
         elif (
             self.is_main_world()
             and self.sans_encounter_started
-            and not self.boss_defeated.get("sans", False)
+            and not self.is_sans_resolved()
         ):
             min_cam_x = int(SANS_ARENA_LEFT_X)
             max_arena_cam_x = max(
                 min_cam_x,
                 int(SANS_ARENA_RIGHT_X + SANS_ARENA_BARRIER_W - WIDTH),
             )
-            cam_x = max(min_cam_x, min(max_arena_cam_x, cam_x))
+            base_cam_x = max(min_cam_x, min(max_arena_cam_x, base_cam_x))
         elif self.is_main_world() and self.throne_room.active:
-            cam_x = self.throne_room.clamp_camera(cam_x, self.player, max_cam_x)
-        self.camera_x, self.camera_y = cam_x, cam_y
+            if raw_dt is None and not self.throne_room.cutscene:
+                self.throne_room.inside = None
+            base_cam_x = self.throne_room.clamp_camera(base_cam_x, self.player, max_cam_x)
+
+        target_x = float(base_cam_x)
+        target_y = float(base_cam_y)
+        follow_x = CAMERA_FOLLOW_X
+        follow_y = CAMERA_FOLLOW_Y
+
+        if self.is_boss_intro_active() and self.boss is not None:
+            # Behind ANY Boss's opaque Title Card (Sans / Mohg / Vergil / Final Battle),
+            # smoothly settle camera back to the player's locked arena frame -> 0px snap on reveal!
+            if (
+                getattr(self.boss, "title_card_active", False)
+                and getattr(self.boss, "title_card_timer", 0.0) >= 0.30
+            ):
+                follow_x = 12.0
+                follow_y = 10.0
+            else:
+                boss_rect = getattr(self.boss, "hurtbox", self.boss.rect)
+                target_x = max(0.0, min(float(max_cam_x), float(boss_rect.centerx - WIDTH // 2)))
+                target_y = max(0.0, min(float(max_cam_y), float(boss_rect.centery - HEIGHT // 2)))
+                follow_x = 8.0
+                follow_y = 8.0
+
+        if raw_dt is None or not hasattr(self, "_cam_fx"):
+            self._cam_fx = float(target_x)
+            self._cam_fy = float(target_y)
+        else:
+            dt = max(0.0, min(0.05, float(raw_dt)))
+            step_x = (target_x - self._cam_fx) * (1.0 - math.exp(-follow_x * dt))
+            step_y = (target_y - self._cam_fy) * (1.0 - math.exp(-follow_y * dt))
+            # Cap single-frame pan velocity (1100 px/s -> <=18px @ 60fps): keeps up with 800px/s Q-Dash
+            # while turning 400px arena lock/unlock shifts into a silky 0.35s cinematic glide!
+            max_pan = 1100.0 * dt
+            step_x = max(-max_pan, min(max_pan, step_x))
+            step_y = max(-max_pan, min(max_pan, step_y))
+            self._cam_fx += step_x
+            self._cam_fy += step_y
+
+        self._cam_fx = max(0.0, min(float(max_cam_x), self._cam_fx))
+        self._cam_fy = max(0.0, min(float(max_cam_y), self._cam_fy))
+        self.camera_x = int(round(self._cam_fx))
+        self.camera_y = int(round(self._cam_fy))
 
     def spawn_boss_victory_checkpoint(self, play_vfx=True):
         """
@@ -1880,9 +1945,9 @@ class Game:
             self.tutorial_manager = GuidedTutorialManager(self)
             self.tutorial_manager.apply_state(self.tutorial_state)
         elif self.is_sans_arena():
-            # Stage 2 Dedicated 1.2x Sans Boss Arena: Spawn SANS only if not yet defeated
+            # Stage 2 Dedicated 1.2x Sans Boss Arena: Spawn SANS only if not yet resolved
             self.regular_enemies.empty()
-            if not self.boss_defeated.get("sans", False) and not self.level_cleared:
+            if not self.is_sans_resolved() and not self.level_cleared:
                 boss_x = 1180.0
                 floor_y = self.get_floor_y_at(boss_x, default=784)
                 self.spawn_boss(boss_cls=Sans, floor_y=floor_y, start_x=boss_x)
@@ -2014,6 +2079,10 @@ class Game:
 
         if hasattr(self, "minimap") and self.minimap is not None:
             self.minimap.close_enlarged()
+        if hasattr(self, "final_retry_modal") and self.final_retry_modal is not None:
+            self.final_retry_modal.close()
+        if hasattr(self, "ending_cutscene") and self.ending_cutscene is not None:
+            self.ending_cutscene.active = False
 
         if not self.is_main_world():
             self._load_throne_room()
@@ -2252,7 +2321,7 @@ class Game:
         if (
             self.is_main_world()
             and self.sans_encounter_started
-            and not self.boss_defeated.get("sans", False)
+            and not self.is_sans_resolved()
         ):
             return False
         if self.boss is not None and self.boss.alive() and not getattr(
@@ -2282,12 +2351,7 @@ class Game:
             self.open_shop(npc)
             return
         if getattr(npc, "npc_id", None) == "old_king" and self.boss_defeated.get("vergil", False):
-            self.ending_variant = "sacrifice" if self.altar_choice == "sacrifice" else "polish"
-            self.ending_timer = 0.0
-            self.audio.stop_bgm(fadeout_ms=900)
-            self.audio.play_sfx("level_clear")
-            self.state = State.ENDING
-            print(f"[Ending] Triggered '{self.ending_variant}' ending via Old King dialogue.")
+            self._trigger_ending_route()
 
     def open_shop(self, npc=None):
         """Open the merchant shop overlay (pauses the game world while active)."""
@@ -2339,8 +2403,16 @@ class Game:
             self.vergil_return_respawn = None
             self.throne_key_state = "none"
             self.altar_choice = "none"
-            self.ending_variant = "polish"
+            self.ending_variant = "normal"
             self.throne_room_unlocked = False
+            self.throne_room_unlocked_by = "none"
+            self.endings_unlocked = []
+            self.last_ending = ""
+            self.final_mohg_boss = None
+            self.final_sans_ally = None
+            self.final_arena_map = None
+            self.final_battle_bgm_started = False
+            self.final_battle_victory_triggered = False
             self.throne_door_lock_rect = None
             self.blood_altar = None
             self.slimes_killed = 0
@@ -2744,6 +2816,7 @@ class Game:
         ):
             if self.throne_key_state == "flesh_key":
                 self.throne_room_unlocked = True
+                self.throne_room_unlocked_by = "flesh_key"
                 self._unlock_throne_door_barrier(play_fx=True)
                 self._start_throne_door_cutscene(unlock_style="crimson")
                 self.audio.play_sfx("encounter")
@@ -2761,6 +2834,7 @@ class Game:
                 print("[4F Throne Room] Unlocked with FLESH KEY!")
             elif self.throne_key_state == "throne_key":
                 self.throne_room_unlocked = True
+                self.throne_room_unlocked_by = "throne_key"
                 self._unlock_throne_door_barrier(play_fx=True)
                 self._start_throne_door_cutscene(unlock_style="gold")
                 self.audio.play_sfx("checkpoint_heal")
@@ -2868,7 +2942,10 @@ class Game:
                     self.begin_map_transition(portal_trigger, mode="PORTAL")
                     return
                 if getattr(portal_trigger, "portal_style", "default") == "vergil_return":
-                    self.begin_map_transition(portal_trigger, mode="PORTAL")
+                    if self.boss_defeated.get("vergil", False):
+                        self._trigger_ending_route()
+                    else:
+                        self.begin_map_transition(portal_trigger, mode="PORTAL")
                     return
                 if self.is_vestibule() and self.miniboss_defeated and self.throne_key_state == "none":
                     self._try_collect_key_drops(force_nearby=True)
@@ -3163,6 +3240,9 @@ class Game:
                 "throne_key_state": str(self.throne_key_state),
                 "altar_choice": str(self.altar_choice),
                 "throne_room_unlocked": bool(self.throne_room_unlocked),
+                "throne_room_unlocked_by": str(self.throne_room_unlocked_by),
+                "endings_unlocked": list(self.endings_unlocked),
+                "last_ending": str(self.last_ending),
                 "mohg_defeated": bool(self.boss_defeated.get("mohg", False)),
                 "mohg_intro_seen": bool(self.mohg_intro_seen),
                 "boss_defeated": {
@@ -3230,6 +3310,17 @@ class Game:
                 raw_altar = "none"
         self.altar_choice = raw_altar
         self.throne_room_unlocked = bool(world_data.get("throne_room_unlocked", False))
+        raw_uby = str(world_data.get("throne_room_unlocked_by", "") or "").lower()
+        if raw_uby not in ("none", "throne_key", "flesh_key"):
+            if self.throne_room_unlocked:
+                raw_uby = "flesh_key" if (self.altar_choice == "sacrifice" or self.throne_key_state == "flesh_key") else "throne_key"
+            else:
+                raw_uby = "none"
+        self.throne_room_unlocked_by = raw_uby
+        raw_ends = world_data.get("endings_unlocked", [])
+        self.endings_unlocked = [str(e) for e in raw_ends if str(e) in VALID_ENDINGS] if isinstance(raw_ends, list) else []
+        raw_le = str(world_data.get("last_ending", "") or "")
+        self.last_ending = raw_le if raw_le in VALID_ENDINGS else ""
         self.mohg_intro_seen = bool(world_data.get("mohg_intro_seen", False))
         bosses = world_data.get("boss_defeated", {})
         mohg_flag = bool(world_data.get("mohg_defeated", False)) or (
@@ -3599,14 +3690,15 @@ class Game:
         self.menu_fade_active = False
         self.menu_fade_alpha = 0.0
         self.menu_fade_action = None
+        self._fullscreen_fx_surf = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
         self.in_menu_settings = False
         self.in_menu_slots = False
         self.in_menu_difficulty = False
         self.in_menu_name = False
         try:
             pygame.key.stop_text_input()
-        except Exception:
-            pass
+        except (pygame.error, AttributeError) as exc:
+            print(f"[Main] Warning: stop_text_input failed in menu fade: {exc}")
         self._disable_windows_ime()
         if isinstance(action, tuple):
             kind = action[0]
@@ -3675,8 +3767,8 @@ class Game:
                         kind, val = res
                         try:
                             pygame.key.stop_text_input()
-                        except Exception:
-                            pass
+                        except (pygame.error, AttributeError) as exc:
+                            print(f"[Main] Warning: stop_text_input failed on name submit: {exc}")
                         self._disable_windows_ime()
                         if kind == "BACK":
                             self.in_menu_name = False
@@ -3700,8 +3792,8 @@ class Game:
                             self.name_input_menu.open(initial_text="")
                             try:
                                 pygame.key.start_text_input()
-                            except Exception:
-                                pass
+                            except (pygame.error, AttributeError) as exc:
+                                print(f"[Main] Warning: start_text_input unavailable: {exc}")
                 elif self.in_menu_slots:
                     res = self.save_slot_menu.handle_event(event, self._slots_cache)
                     if res is not None:
@@ -3795,13 +3887,16 @@ class Game:
             # ---------- 3. Pause Menu ----------
             elif self.state == State.PAUSED:
                 if event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE:
-                    self.state = State.PLAYING
+                    self.state = self._pause_return_state
                 else:
                     choice = self.pause_menu.handle_event(event)
                     if choice == "BACK TO GAME":
-                        self.state = State.PLAYING
+                        self.state = self._pause_return_state
                     elif choice == "RESTART":
-                        self.restart_game()
+                        if self._pause_return_state == State.FINAL_BATTLE:
+                            self._start_final_battle()
+                        else:
+                            self.restart_game()
                     elif choice == "MAIN MENU":
                         self.audio.stop_bgm(fadeout_ms=600)
                         self._clear_active_overlays()
@@ -3813,8 +3908,25 @@ class Game:
                     elif choice == "QUIT":
                         self.running = False
 
-            # ---------- 4. Gameplay ----------
-            elif self.state == State.PLAYING:
+            # ---------- 3b. Three Endings Cutscene (Blocks ALL gameplay / B / M / Pause inputs!) ----------
+            elif self.state == State.ENDING_CUTSCENE:
+                if self.dialogue_box.active:
+                    self.dialogue_box.handle_event(event)
+                continue
+
+            # ---------- 4. Gameplay & True Ending Final Battle ----------
+            elif self.state in (State.PLAYING, State.FINAL_BATTLE):
+                # Final Battle instant Retry / Return to Menu modal
+                if self.state == State.FINAL_BATTLE and self.final_retry_modal.active:
+                    f_res = self.final_retry_modal.handle_event(event)
+                    if f_res == "RETRY":
+                        self._start_final_battle()
+                    elif f_res == "MENU":
+                        self.audio.stop_bgm(fadeout_ms=500)
+                        self._clear_active_overlays()
+                        self._refresh_slots_cache()
+                        self.state = State.MENU
+                    continue
                 # Blood Altar dual-branch ritual modal pauses gameplay & owns all events while open
                 if self.altar_modal.active:
                     a_res = self.altar_modal.handle_event(event)
@@ -3826,7 +3938,7 @@ class Game:
                                 self.throne_key_state = "flesh_key"
                                 self._recalculate_player_stats(refill_hp=False, refill_flasks=False)
                                 self.audio.play_sfx("encounter")
-                                self.audio.play_sfx("boss_hit")
+                                self.audio.play_sfx("yamato_slash")
                                 self.screen_shake_timer = max(self.screen_shake_timer, 0.55)
                                 self.screen_shake_intensity = max(self.screen_shake_intensity, 10.0)
                                 self.player.bloodloss_proc_flash = max(self.player.bloodloss_proc_flash, 0.45)
@@ -3918,6 +4030,7 @@ class Game:
                         if getattr(self.dialogue_box, "skippable", False):
                             self.dialogue_box.skip()
                         else:
+                            self._pause_return_state = self.state
                             self.pause_menu.selected = 0
                             self.state = State.PAUSED
                     else:
@@ -3946,6 +4059,8 @@ class Game:
                         self.player.velocity_x = 0.0
                         self.player.holding_move_key = False
                         self.minimap.toggle_enlarged()
+                        if self.minimap.enlarged and self.tutorial_manager is not None and hasattr(self.tutorial_manager, "mark_map_opened"):
+                            self.tutorial_manager.mark_map_opened()
                         self.audio.play_sfx("prompt_pop")
                         continue
                     if event.key in (pygame.K_F1, pygame.K_TAB):
@@ -3986,6 +4101,8 @@ class Game:
                         self.player.stop_block()
                         self.player.cancel_bow_draw()
                         self.inventory_ui.open()
+                        if self.tutorial_manager is not None and hasattr(self.tutorial_manager, "mark_inventory_opened"):
+                            self.tutorial_manager.mark_inventory_opened()
                         continue
 
                     # Debug shortcut: press K to defeat currently active (non-waiting) Boss/enemies
@@ -4011,6 +4128,9 @@ class Game:
                                 enemy.hp = 0.0
                             if hasattr(enemy, "is_dead"):
                                 enemy.is_dead = True
+                            if isinstance(enemy, RiftEnforcer) and self.audio.current_bgm == "bgm_rift_enforcer":
+                                enemy._bgm_started_this_fight = False
+                                self.audio.stop_bgm(fadeout_ms=900)
                             if hasattr(enemy, "clear_owned_attacks"):
                                 enemy.clear_owned_attacks()
                             if hasattr(enemy, "_clear_contact_hitbox"):
@@ -4026,10 +4146,24 @@ class Game:
                             and self.mohg_intro_seen
                         ):
                             self.boss.skip_intro_to_fight()
+                            self.zoom_scale = 1.0
+                            self.intro_letterbox_ratio = 0.0
+                            self._transition_dt_guard = True
+                            continue
+                        if (
+                            self.is_vergil_arena()
+                            and self.is_boss_intro_active()
+                            and isinstance(self.boss, Vergil)
+                        ):
+                            self.boss.skip_intro_to_fight()
+                            self.zoom_scale = 1.0
+                            self.intro_letterbox_ratio = 0.0
+                            self._transition_dt_guard = True
                             continue
                         if not self.isTransitioning:
                             self.player.stop_block()
                             self.player.cancel_bow_draw()
+                            self._pause_return_state = self.state
                             self.pause_menu.selected = 0
                             self.state = State.PAUSED
 
@@ -4394,6 +4528,7 @@ class Game:
         """
         if self.rift_cutscene_active:
             return
+        self.audio.stop_bgm(fadeout_ms=650)
         self.tutorial_completed = True
         if self.tutorial_manager is not None:
             self.tutorial_state = self.tutorial_manager.export_state()
@@ -4545,6 +4680,8 @@ class Game:
         launch the 1.40x Intro Cutscene + Title Card (exact-frame BGM), and lock barriers.
         """
         self.sans_encounter_started = True
+        self.player.clear_combat_lock_momentum()
+        self._transition_dt_guard = True
         self._lock_judgement_left_barrier()
         self._lock_judgement_right_barrier()
         if self.sans_boss is not None and isinstance(self.sans_boss, Sans):
@@ -4556,8 +4693,488 @@ class Game:
             self.sans_boss.arena_right_x = SANS_ARENA_RIGHT_X
             self.sans_boss.arena_ceiling_y = float(SANS_ARENA_CEILING_Y)
             self.sans_boss.arena_floor_y = float(SANS_ARENA_FLOOR_Y)
+            # Smooth short walk-in if player initiated talk right next to left barrier (zero hard snap!)
+            safe_min_x = SANS_ARENA_INNER_LEFT + max(22.0, self.player.collision_rect.width * 0.5 + 4.0)
+            if self.player.pos_x < safe_min_x:
+                self._sans_walkin_target_x = float(safe_min_x)
+            else:
+                self._sans_walkin_target_x = None
             self.sans_boss.begin_intro_cutscene()
             self.sans_bgm_pending = False
+
+    # ------------------------------------------------------------------
+    # Post-Step Arena Invariant Clamp & Three Endings / Final Battle
+    # ------------------------------------------------------------------
+    def _apply_boss_screen_shake(self, shake_req):
+        """Normalize Boss `pending_screen_shake` (supports both seconds <=1.0 and pixel intensity >1.0)."""
+        req = float(shake_req or 0.0)
+        if req <= 0.0:
+            return
+        if req > 1.0:
+            dur = min(0.42, 0.14 + req * 0.025)
+            intensity = min(12.0, max(4.0, req))
+        else:
+            dur = min(0.65, req)
+            intensity = max(self.screen_shake_intensity, 6.0)
+        self.screen_shake_timer = max(self.screen_shake_timer, dur)
+        self.screen_shake_intensity = max(self.screen_shake_intensity, intensity)
+
+    def _sync_ambient_bgm(self):
+        """Manage M1 (menu_theme), M2 (tutorial_theme) & M3 (world_theme) without ever overriding Boss BGMs."""
+        cur = self.audio.current_bgm
+        if self.state == State.MENU:
+            if self.menu_fade_active:
+                if cur == "menu_theme":
+                    self.audio.stop_bgm(fadeout_ms=420)
+            else:
+                if cur != "menu_theme":
+                    self.audio.play_bgm("menu_theme", loops=-1)
+            return
+
+        if self.state != State.PLAYING:
+            return
+
+        if self.rift_cutscene_active:
+            if cur == "tutorial_theme":
+                self.audio.stop_bgm(fadeout_ms=650)
+            return
+
+        if self.is_tutorial:
+            if cur != "tutorial_theme":
+                self.audio.play_bgm("tutorial_theme", loops=-1)
+            return
+
+        if self.is_main_world():
+            sans_active = bool(self.sans_encounter_started and not self.is_sans_resolved())
+            if (
+                not sans_active
+                and not self.dialogue_box.active
+                and not self.throne_room.cutscene
+                and cur not in ("sans_theme", "vergil_theme", "bgm_mohg", "bgm_rift_enforcer", "bgm_final_battle")
+            ):
+                if cur != "world_theme":
+                    self.audio.play_bgm("world_theme", loops=-1)
+            elif sans_active and cur == "world_theme":
+                self.audio.stop_bgm(fadeout_ms=450)
+            return
+
+        # Leaving main_world / tutorial into Sewer, Vestibule or Boss Arenas -> fade out ambient exploration BGM
+        if cur in ("world_theme", "tutorial_theme", "menu_theme"):
+            self.audio.stop_bgm(fadeout_ms=650)
+        if cur == "bgm_rift_enforcer" and not self.is_vestibule():
+            self.audio.stop_bgm(fadeout_ms=650)
+
+    def _enforce_active_boss_arena_bounds(self):
+        """
+        Single Last-Word Post-Step Arena Invariant Clamp:
+        Runs AFTER all Player physics, Boss teleports, knockback, arrows & world objects
+        and BEFORE camera/draw. Guarantees player's collision_rect 4 sides stay 100% inside
+        the active boss arena (bypassed ONLY when DEBUG_MODE [G] Fly is active).
+        """
+        if self.state == State.FINAL_BATTLE:
+            if self.player is not None and self.player.alive() and not getattr(self.player, "is_flying", False):
+                self._clamp_player_to_box(
+                    FINAL_ARENA_LEFT_X,
+                    FINAL_ARENA_RIGHT_X,
+                    FINAL_ARENA_CEILING_Y,
+                    FINAL_ARENA_FLOOR_Y,
+                )
+            if self.final_mohg_boss is not None and self.final_mohg_boss.alive():
+                hw = self.final_mohg_boss.collision_rect.width * 0.5 + 8.0
+                self.final_mohg_boss.pos_x = max(
+                    FINAL_ARENA_LEFT_X + hw,
+                    min(FINAL_ARENA_RIGHT_X - hw, float(self.final_mohg_boss.pos_x)),
+                )
+                self.final_mohg_boss.pos_y = min(float(FINAL_ARENA_FLOOR_Y), max(float(FINAL_ARENA_CEILING_Y + 40), float(self.final_mohg_boss.pos_y)))
+                self.final_mohg_boss.sync_boxes()
+            if self.final_sans_ally is not None:
+                self.final_sans_ally.pos_x = max(
+                    FINAL_ARENA_LEFT_X + 52.0,
+                    min(FINAL_ARENA_RIGHT_X - 52.0, float(self.final_sans_ally.pos_x)),
+                )
+                self.final_sans_ally.pos_y = float(FINAL_ARENA_FLOOR_Y)
+                self.final_sans_ally.rect.midbottom = (
+                    int(round(self.final_sans_ally.pos_x)),
+                    int(round(self.final_sans_ally.pos_y)),
+                )
+            return
+
+        if self.player is None or not self.player.alive() or getattr(self.player, "is_flying", False):
+            return
+
+        if (
+            self.is_main_world()
+            and self.sans_encounter_started
+            and not self.is_sans_resolved()
+            and self.sans_boss is not None
+            and self.sans_boss.alive()
+            and self._sans_walkin_target_x is None
+        ):
+            self.sans_boss.arena_left_x = SANS_ARENA_INNER_LEFT
+            self.sans_boss.arena_right_x = SANS_ARENA_RIGHT_X
+            self.sans_boss.arena_ceiling_y = float(SANS_ARENA_CEILING_Y)
+            self.sans_boss.arena_floor_y = float(SANS_ARENA_FLOOR_Y)
+            self.sans_boss.clamp_player_to_arena()
+        elif (
+            self.is_sans_arena()
+            and not self.boss_defeated.get("sans", False)
+            and self.boss is not None
+            and isinstance(self.boss, Sans)
+            and self.boss.alive()
+        ):
+            self.boss.clamp_player_to_arena()
+
+    def _clamp_player_to_box(self, left_x, right_x, ceil_y, floor_y):
+        p = self.player
+        prect = getattr(p, "collision_rect", p.rect)
+        half_w = max(14.0, prect.width * 0.5)
+        full_h = max(40.0, float(prect.height))
+        lo_x = float(left_x) + half_w + 8.0
+        hi_x = float(right_x) - half_w - 8.0
+        lo_y = float(ceil_y) + full_h + 8.0
+        hi_y = float(floor_y)
+        changed = False
+        nx = max(lo_x, min(hi_x, float(p.pos_x)))
+        ny = max(lo_y, min(hi_y, float(p.pos_y)))
+        if nx != p.pos_x:
+            p.pos_x = nx
+            p.velocity_x = 0.0
+            p.knockback_vel_x = 0.0
+            if getattr(p, "is_dashing", False):
+                p.is_dashing = False
+                p.dash_timer = 0.0
+            changed = True
+        if ny != p.pos_y:
+            p.pos_y = ny
+            if ny == lo_y and p.velocity_y < 0.0:
+                p.velocity_y = 0.0
+            elif ny == hi_y and p.velocity_y > 0.0:
+                p.velocity_y = 0.0
+                p.on_ground = True
+            changed = True
+        if changed:
+            p.sync_boxes()
+
+    def _record_ending_unlocked(self, ending_id):
+        """Record unlocked ending metadata without overwriting the slot's pre-ending gameplay checkpoint."""
+        eid = str(ending_id or "").lower()
+        if eid not in VALID_ENDINGS:
+            return
+        if eid not in self.endings_unlocked:
+            self.endings_unlocked.append(eid)
+        self.last_ending = eid
+        status, existing = save_manager.load_slot(self.active_slot_id)
+        if status == save_manager.STATUS_VALID and isinstance(existing, dict):
+            w = existing.setdefault("world", {})
+            prev_list = w.get("endings_unlocked", [])
+            merged = list(prev_list) if isinstance(prev_list, list) else []
+            for e in self.endings_unlocked:
+                if e not in merged:
+                    merged.append(e)
+            w["endings_unlocked"] = merged
+            w["last_ending"] = eid
+            save_manager.save_slot(self.active_slot_id, existing)
+            self._refresh_slots_cache()
+
+    def _enter_ending_screen(self, ending_id):
+        self.ending_variant = str(ending_id or "normal")
+        self.ending_timer = 0.0
+        self._clear_active_overlays()
+        self.audio.stop_bgm(fadeout_ms=900)
+        self.audio.play_sfx("level_clear")
+        self._record_ending_unlocked(self.ending_variant)
+        self.state = State.ENDING
+        print(f"[Ending] Entered '{self.ending_variant}' ending screen (unlocked={self.endings_unlocked}).")
+
+    def _trigger_ending_route(self):
+        """Evaluate the Three Endings truth table (independent of mohg_defeated!) and start the cutscene."""
+        self._backfill_defeated_boss_charms()
+        route = determine_ending_route(
+            self.throne_room_unlocked_by,
+            getattr(self.player, "owned_charms", ()),
+        )
+        self._clear_active_overlays()
+        self.player.velocity_x = 0.0
+        self.player.velocity_y = 0.0
+        self.player.holding_move_key = False
+        self.player.stop_block()
+        self.player.cancel_bow_draw()
+        mode = "true_intro" if route == "true" else route
+        self.ending_cutscene.start(mode, player=self.player, player_name=self.player_name)
+        self.state = State.ENDING_CUTSCENE
+        print(
+            f"[Ending] Route resolved -> '{route}' "
+            f"(unlocked_by={self.throne_room_unlocked_by}, true_soul={'true_soul' in self.player.owned_charms})"
+        )
+
+    def _start_final_battle(self):
+        """Launch or cleanly retry the True Ending Final Battle (Ascended Mohg + Sans Ally)."""
+        self._clear_active_overlays()
+        self.final_retry_modal.close()
+        self.final_arena_map = FinalArenaMap()
+        self.game_map = self.final_arena_map
+        self.current_map_path = "final_battle_arena"
+        self.is_tutorial = False
+        self.player.game_map = self.final_arena_map
+        self.player.difficulty_id = self.difficulty
+        self._recalculate_player_stats(refill_hp=True, refill_flasks=True)
+        self.player.ground_y = float(FINAL_ARENA_FLOOR_Y)
+        self.player.disable_fly()
+        self.player.reset_state_on_respawn(460.0, float(FINAL_ARENA_FLOOR_Y))
+        self.player.flip = False
+        self.player.facing_right = True
+
+        self.active_hitboxes.clear()
+        self.vfx_group.empty()
+        self.player_arrows.clear()
+        self.bleed_particles.clear()
+        self.karma_particles.clear()
+        self.regular_enemies.empty()
+        self.checkpoints = []
+        self.triggers = []
+        self.npcs = []
+        self.lifts = []
+        self.acid_pits = []
+        self.torch_stand = None
+        self.blood_altar = None
+        self.dark_areas = []
+        self.ruins_fx.load((), (), None)
+        self.throne_fx.load((), None, ())
+        self.flashlight.set_fade(0.0)
+
+        self.final_sans_ally = SansAlly(start_x=340.0, floor_y=FINAL_ARENA_FLOOR_Y)
+        self.final_mohg_boss = spawn_ascended_mohg(
+            self.player, self.final_arena_map, difficulty_id=self.difficulty
+        )
+        self.boss = self.final_mohg_boss
+        self.sans_boss = None
+        self.vergil_boss = None
+        self.final_battle_bgm_started = False
+        self.final_battle_victory_triggered = False
+        self._rebuild_sprite_groups()
+        if self.hud is not None:
+            self.hud.reset(self.player, self.boss, is_tutorial=False)
+            self.hud.boss_display_hp = float(self.boss.boss_health)
+        self.state = State.FINAL_BATTLE
+        self._transition_dt_guard = True
+        self.update_camera(raw_dt=None)
+        print(f"[FinalBattle] Started Ascended Mohg + Sans Ally (difficulty={self.difficulty}, max_hp={self.player.max_hp})")
+
+    def _update_final_battle(self, raw_dt):
+        if self.final_retry_modal.active:
+            self.final_retry_modal.update(raw_dt)
+            self.hud.update(raw_dt)
+            return
+        if self.inventory_ui.open_flag:
+            self.inventory_ui.update(raw_dt)
+            self.hud.update(raw_dt)
+            return
+        if self.minimap.enlarged:
+            self.minimap.update(raw_dt)
+            self.hud.update(raw_dt)
+            return
+
+        self.timed_banners.update(raw_dt, paused=bool(self.dialogue_box.active))
+        self.player.god_mode = self.debug_mode
+
+        if self.screen_dim_timer > 0.0:
+            self.screen_dim_timer = max(0.0, self.screen_dim_timer - raw_dt)
+        if self.screen_shake_timer > 0.0:
+            self.screen_shake_timer = max(0.0, self.screen_shake_timer - raw_dt)
+        if self.hitstop_timer > 0.0:
+            self.hitstop_timer = max(0.0, self.hitstop_timer - raw_dt)
+            for vfx in list(self.vfx_group):
+                vfx.update(raw_dt * 0.12)
+            return
+
+        if self.bullet_time_timer > 0.0:
+            self.bullet_time_timer = max(0.0, self.bullet_time_timer - raw_dt)
+            self.zoom_scale = PARRY_ZOOM_SCALE
+        else:
+            if self.time_scale < 1.0:
+                self.time_scale = min(1.0, self.time_scale + BULLET_TIME_RECOVERY_SPEED * raw_dt)
+            if self.zoom_scale > 1.0:
+                self.zoom_scale = max(1.0, self.zoom_scale - PARRY_ZOOM_RECOVERY_SPEED * raw_dt)
+
+        scaled_dt = raw_dt * self.time_scale
+
+        # Update player (locked during dialogue or Boss title card intro -> smooth gravity settle, zero dash burst!)
+        if self.dialogue_box.active:
+            self.dialogue_box.update(raw_dt)
+            self.player.settle_locked_physics(raw_dt, self.game_map.width)
+        elif self.is_boss_intro_active():
+            self.player.settle_locked_physics(raw_dt, self.game_map.width)
+        else:
+            if self.player.is_drawing_bow:
+                self.player.update_bow_aim(self.screen_to_world(*pygame.mouse.get_pos()))
+            self.player.update(
+                dt=scaled_dt,
+                raw_dt=raw_dt,
+                active_hitboxes=self.active_hitboxes,
+                vfx_group=self.vfx_group,
+                map_width=self.game_map.width,
+            )
+
+        # Update Ascended Mohg & one-shot BGM
+        boss = self.final_mohg_boss
+        if boss is not None and boss.alive():
+            boss.update(
+                dt=scaled_dt,
+                active_hitboxes=self.active_hitboxes,
+                vfx_group=self.vfx_group,
+                map_width=self.game_map.width,
+            )
+            # Defensive guard: Final Battle NEVER stalls waiting for Sewer Mohg intro dialogue!
+            if getattr(boss, "intro_dialogue_requested", False) or (
+                getattr(boss, "state", "") == "INTRO" and getattr(boss, "intro_phase", "") == "dialogue"
+            ):
+                boss.intro_dialogue_requested = False
+                boss.on_intro_dialogue_done()
+
+            if getattr(boss, "_bgm_started_this_fight", False):
+                self.final_battle_bgm_started = True
+            elif (
+                not self.final_battle_bgm_started
+                and getattr(boss, "state", "") != "DYING"
+                and (getattr(boss, "title_card_active", False) or getattr(boss, "state", "") != "INTRO")
+            ):
+                self.final_battle_bgm_started = True
+                boss._bgm_started_this_fight = True
+                self._transition_dt_guard = True
+                self.audio.play_bgm(getattr(boss, "bgm_track", "bgm_final_battle"), loops=-1)
+
+            shake_req = getattr(boss, "pending_screen_shake", 0.0)
+            if shake_req > 0.0:
+                self._apply_boss_screen_shake(shake_req)
+                boss.pending_screen_shake = 0.0
+            death_hs = getattr(boss, "pending_death_hitstop", 0.0)
+            if death_hs > 0.0:
+                self.hitstop_timer = max(self.hitstop_timer, death_hs)
+                boss.pending_death_hitstop = 0.0
+
+            # Prevent mutual-KO soft-lock while Mohg is playing his 2.45s DYING dissolution!
+            if getattr(boss, "state", "") == "DYING":
+                for hb in list(self.active_hitboxes):
+                    if getattr(hb, "owner", "") != "player":
+                        hb.destroy()
+                for pool in list(getattr(boss, "bloodflame_pools", ())):
+                    pool.destroy()
+                if self.player.player_hp <= 0:
+                    self.player.player_hp = 1
+
+            # NIHIL! pulse — standing inside SansAlly's Cyan Bone Dome reduces damage 70% & blocks bleed!
+            pulse = getattr(boss, "pending_nihil_pulse", None)
+            if pulse is not None:
+                boss.pending_nihil_pulse = None
+                if not self.player.is_flying:
+                    dmg = int(pulse.get("damage", 12))
+                    bleed_amt = float(pulse.get("bleed", 15.0))
+                    in_shield = bool(
+                        self.final_sans_ally is not None
+                        and self.final_sans_ally.is_player_in_shield(self.player)
+                    )
+                    if in_shield:
+                        dmg = max(1, int(round(dmg * 0.30)))
+                        bleed_amt = 0.0
+                        self.audio.play_sfx("block")
+                    elif self.player.is_parrying:
+                        dmg = max(1, int(round(dmg * 0.60)))
+                        self.audio.play_sfx("perfect_parry")
+                    if not self.player.god_mode:
+                        self.player.player_hp = max(0, self.player.player_hp - dmg)
+                    if bleed_amt > 0.0:
+                        self.player.bloodloss_proc_flash = max(self.player.bloodloss_proc_flash, 0.22)
+                        self.player.add_bloodloss(bleed_amt, self.difficulty)
+
+            # Burning ground Bloodflame Pools (Fly immune!)
+            if not self.player.is_flying and self.player.alive():
+                p_rect = getattr(self.player, "collision_rect", self.player.rect)
+                in_pool = next(
+                    (pool for pool in boss.bloodflame_pools if pool.alive_flag and pool.rect.colliderect(p_rect)),
+                    None,
+                )
+                if in_pool is not None and self.player.bloodflame_tick_timer <= 0.0:
+                    self.player.bloodflame_tick_timer = 0.45
+                    if not self.player.god_mode:
+                        self.player.player_hp = max(0, self.player.player_hp - int(in_pool.base_damage))
+                        self.audio.play_sfx("player_hurt")
+                    self.player.bloodloss_proc_flash = max(self.player.bloodloss_proc_flash, 0.14)
+                    self.player.add_bloodloss(in_pool.bleed_per_tick, self.difficulty)
+
+        # Update Sans Co-Op Ally
+        if self.final_sans_ally is not None and not self.dialogue_box.active:
+            self.final_sans_ally.update(scaled_dt, self.player, boss, self.active_hitboxes, self.vfx_group)
+
+        # Update VFX, hitboxes, arrows & combat (SansAlly HomingBoneVFX natively uses owner='player')
+        if getattr(self.player, "pending_charm_wave", False):
+            self.player.pending_charm_wave = False
+            self._spawn_player_charm_wave()
+        for vfx in list(self.vfx_group):
+            vfx.update(scaled_dt)
+        for hb in list(self.active_hitboxes):
+            hb.update(scaled_dt)
+        self._update_karma_dots(scaled_dt)
+        self._update_bleed_particles(raw_dt)
+        self.resolve_combat_collisions()
+        self._update_player_arrows(scaled_dt)
+
+        # Post-Step Arena Invariant Clamp
+        self._enforce_active_boss_arena_bounds()
+        self.hud.update(raw_dt)
+        self.update_camera(raw_dt)
+
+        # Victory Check -> Sans Farewell Dialogue -> True Ending Outro -> TRUE ENDING Screen!
+        if (
+            not self.final_battle_victory_triggered
+            and boss is not None
+            and (getattr(boss, "is_dead", False) or not boss.alive())
+        ):
+            self.final_battle_victory_triggered = True
+            self.audio.stop_bgm(fadeout_ms=900)
+            self.player.bloodloss = 0.0
+            self.player.bloodloss_proc_flash = 0.0
+            for pool in list(getattr(boss, "bloodflame_pools", ())):
+                pool.destroy()
+            if self.hud is not None:
+                self.hud.boss = None
+            self.timed_banners.push(
+                "COVENANT SHATTERED",
+                subtitle="THE BLOOD RIFT COLLAPSES",
+                style="boss",
+                duration=3.5,
+                accent_color=(255, 230, 109),
+            )
+
+            def _launch_true_outro():
+                self.ending_cutscene.start("true_outro", player=self.player, player_name=self.player_name)
+                self.state = State.ENDING_CUTSCENE
+
+            self.dialogue_box.start(
+                [
+                    "* welp, guess that blood pact is officially broken.",
+                    f"* take care of that soul, {self.player_name}. see ya around.",
+                ],
+                on_complete=_launch_true_outro,
+                speaker="sans",
+                voice="sans_blip",
+            )
+            return
+
+        # Defeat Check -> Instant Retry Final Battle modal (never triggers if Mohg is already DYING/dead!)
+        boss_dying_or_dead = bool(
+            boss is not None
+            and (getattr(boss, "state", "") == "DYING" or getattr(boss, "is_dead", False) or not boss.alive())
+        )
+        if (
+            self.player.player_hp <= 0
+            and not self.debug_mode
+            and not self.final_battle_victory_triggered
+            and not boss_dying_or_dead
+        ):
+            self.audio.stop_bgm(fadeout_ms=500)
+            self.player.stop_block()
+            self.player.cancel_bow_draw()
+            self.final_retry_modal.open()
 
     def _on_sans_spared(self):
         """Pacifist completion (slimes_killed == 0): grant TRUE SOUL, unlock eastern corridor & sewer hole, no battle."""
@@ -4681,6 +5298,9 @@ class Game:
 
     def update(self, raw_dt):
         raw_dt = max(0.0, min(float(raw_dt), 0.05))
+        if self._transition_dt_guard:
+            self._transition_dt_guard = False
+            raw_dt = min(raw_dt, 1.0 / 60.0)
         self._last_dt = raw_dt  # used by draw() (flashlight flicker timing)
         # 1. Update transition animation (Iris Wipe / Respawn Fade)
         was_transitioning = self.transition.is_transitioning
@@ -4691,6 +5311,7 @@ class Game:
             self.is_transitioning = False
 
         if self.state in (State.MENU, State.TUTORIAL_PROMPT, State.ENDING):
+            self._sync_ambient_bgm()
             self.main_menu.update(raw_dt)
             if self.in_menu_slots:
                 self.save_slot_menu.update(raw_dt)
@@ -4702,6 +5323,22 @@ class Game:
                 self.menu_fade_alpha = min(255.0, self.menu_fade_alpha + (255.0 / 0.42) * raw_dt)
                 if self.menu_fade_alpha >= 255.0:
                     self._execute_menu_fade_action()
+            return
+
+        if self.state == State.ENDING_CUTSCENE:
+            ev = self.ending_cutscene.update(raw_dt, dialogue_box=self.dialogue_box)
+            if ev == "ENDING_NORMAL":
+                self._enter_ending_screen("normal")
+            elif ev == "ENDING_BLOOD_KINGDOM":
+                self._enter_ending_screen("blood_kingdom")
+            elif ev == "START_FINAL_BATTLE":
+                self._start_final_battle()
+            elif ev == "ENDING_TRUE":
+                self._enter_ending_screen("true")
+            return
+
+        if self.state == State.FINAL_BATTLE:
+            self._update_final_battle(raw_dt)
             return
 
         if self.state != State.PLAYING:
@@ -4740,6 +5377,7 @@ class Game:
             self.charm_acquire_timer = max(0.0, self.charm_acquire_timer - raw_dt)
 
         self.play_time_seconds += raw_dt
+        self._sync_ambient_bgm()
 
         if self.isTransitioning:
             for vfx in list(self.vfx_group):
@@ -4837,20 +5475,20 @@ class Game:
         self._update_lifts(scaled_dt)
         if self.dialogue_box.active:
             self.dialogue_box.update(raw_dt)
-            self.player.velocity_x = 0.0
-            self.player.holding_move_key = False
-            self.player.is_attacking = False
-            self.player.is_blocking = False
-            self.player.cancel_bow_draw()
-            self.player.sync_boxes()
+            self.player.settle_locked_physics(raw_dt, self.game_map.width)
         elif self.is_boss_intro_active() or (self.blood_altar is not None and self.blood_altar.ritual_active):
-            self.player.velocity_x = 0.0
-            self.player.holding_move_key = False
-            self.player.is_attacking = False
-            self.player.is_blocking = False
-            self.player.cancel_bow_draw()
-            self.player.sync_boxes()
+            self.player.settle_locked_physics(raw_dt, self.game_map.width)
+            if self._sans_walkin_target_x is not None:
+                dx_rem = self._sans_walkin_target_x - self.player.pos_x
+                step = min(abs(dx_rem), 150.0 * raw_dt)
+                if abs(dx_rem) <= 1.0:
+                    self.player.pos_x = self._sans_walkin_target_x
+                    self._sans_walkin_target_x = None
+                else:
+                    self.player.pos_x += step if dx_rem > 0 else -step
+                self.player.sync_boxes()
         else:
+            self._sans_walkin_target_x = None
             if self.player.is_drawing_bow:
                 self.player.update_bow_aim(self.screen_to_world(*pygame.mouse.get_pos()))
             self.player.update(
@@ -4957,7 +5595,7 @@ class Game:
                 )
                 shake_req = getattr(b, "pending_screen_shake", 0.0)
                 if shake_req > 0.0:
-                    self.screen_shake_timer = max(self.screen_shake_timer, shake_req)
+                    self._apply_boss_screen_shake(shake_req)
                     b.pending_screen_shake = 0.0
                 death_hs = getattr(b, "pending_death_hitstop", 0.0)
                 if death_hs > 0.0:
@@ -4994,6 +5632,8 @@ class Game:
                 and self.player.pos_x >= VESTIBULE_TRIGGER_X
             ):
                 self.miniboss_encounter_started = True
+                self.player.clear_combat_lock_momentum()
+                self._transition_dt_guard = True
                 self._lock_vestibule_left_barrier()
                 self._lock_vestibule_right_barrier()
                 if self.boss is not None and hasattr(self.boss, "activate_encounter"):
@@ -5013,9 +5653,10 @@ class Game:
                 self.outpost_cleared = True
             if (
                 self.sans_encounter_started
-                and not self.boss_defeated.get("sans", False)
+                and not self.is_sans_resolved()
                 and self.sans_boss is not None
                 and self.sans_boss.alive()
+                and self._sans_walkin_target_x is None
             ):
                 self.sans_boss.clamp_player_to_arena()
 
@@ -5031,6 +5672,8 @@ class Game:
                     and self.player.pos_x >= VERGIL_ARENA_TRIGGER_X
                 ):
                     self.vergil_encounter_started = True
+                    self.player.clear_combat_lock_momentum()
+                    self._transition_dt_guard = True
                     self.portal_unlock_banner_timer = 0.0
                     self.boss = self.vergil_boss
                     if self.hud is not None:
@@ -5041,6 +5684,16 @@ class Game:
                         if getattr(trig, "portal_style", "") == "vergil_return":
                             trig.unlocked = False
                     self.vergil_boss.begin_intro_cutscene()
+
+                # One-shot BGM safety guard (e.g. if intro was skipped or jumped directly to active combat)
+                if (
+                    self.vergil_encounter_started
+                    and not getattr(self.vergil_boss, "_bgm_started_this_fight", False)
+                    and getattr(self.vergil_boss, "state", "") not in ("INTRO", "DYING")
+                ):
+                    self.vergil_boss._bgm_started_this_fight = True
+                    self._transition_dt_guard = True
+                    self.audio.play_bgm("vergil_theme", volume=0.40, loops=-1)
 
                 if self.vergil_encounter_started and not self.player.is_flying:
                     clamped_vx = max(
@@ -5064,6 +5717,8 @@ class Game:
                     and self.player.pos_x >= MOHG_TRIGGER_X
                 ):
                     self.mohg_encounter_started = True
+                    self.player.clear_combat_lock_momentum()
+                    self._transition_dt_guard = True
                     self._lock_mohg_left_barrier()
                     for trig in self.triggers:
                         if getattr(trig, "portal_style", "") == "waygate_return":
@@ -5185,6 +5840,8 @@ class Game:
                         accent_color=(0, 216, 255),
                     )
                 self.miniboss_defeated = True
+                if self.audio.current_bgm == "bgm_rift_enforcer":
+                    self.audio.stop_bgm(fadeout_ms=900)
                 self._unlock_vestibule_left_barrier()
                 self._unlock_vestibule_right_barrier(play_fx=True)
                 on_miniboss_defeated(self, self.boss)
@@ -5281,6 +5938,9 @@ class Game:
         self.resolve_combat_collisions()
         self._update_player_arrows(scaled_dt)
         self.world_objects.update(scaled_dt, raw_dt, self)
+
+        # 9.5 Single Last-Word Post-Step Arena Invariant Clamp (guarantees 0 out-of-bounds frames!)
+        self._enforce_active_boss_arena_bounds()
 
         # 10. Update HUD & Camera
         self.hud.update(raw_dt)
@@ -5881,63 +6541,89 @@ class Game:
                 (WIDTH // 2, 420),
             )
 
-        elif self.state == State.ENDING:
-            # Dual-Branch INDIE CROSS Dimensional Rift Ending Screen
-            self.main_menu.draw_void_background(self.screen)
-            cx, cy = WIDTH // 2, HEIGHT // 2 + 34
-            is_blood = self.ending_variant == "sacrifice"
-            if is_blood:
-                # Subtle crimson atmospheric border glow for Blood Rift ending
-                veil = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
-                veil.fill((36, 4, 12, 85))
-                pygame.draw.rect(veil, (230, 46, 77, 130), (0, 0, WIDTH, HEIGHT), 8)
-                self.screen.blit(veil, (0, 0))
-                tag_text = "ENDING II  -  BLOOD COVENANT"
-                title_text = "LORD OF THE BLOOD RIFT"
-                epilogue_text = "SEALED IN FLESH AND BLOOD. A CRIMSON DYNASTY RISES."
-                accent_l = (145, 16, 36)
-                accent_r = (230, 46, 77)
-                title_col = (255, 224, 226)
-                sub_col = (230, 148, 158)
-                tag_col = (230, 46, 77)
-            else:
-                tag_text = "ENDING I  -  PURIFIED THRONE"
-                title_text = "SOVEREIGN OF THE RIFT"
-                epilogue_text = "THE THRONE STANDS UNSTAINED. THE RIFT FALLS QUIET."
-                accent_l = (200, 168, 107)
-                accent_r = (0, 216, 255)
-                title_col = (255, 252, 240)
-                sub_col = (170, 222, 255)
-                tag_col = (232, 196, 104)
+        elif self.state == State.ENDING_CUTSCENE:
+            self.ending_cutscene.draw(self.screen, dialogue_box=self.dialogue_box)
 
-            self.hud.draw_text(
-                self.screen, tag_text, self.hud.font_small, tag_col, (cx, cy - 48)
-            )
-            self.hud.draw_text(
-                self.screen, title_text, self.font_title_sub, accent_l, (cx - 3, cy + 2)
-            )
-            self.hud.draw_text(
-                self.screen, title_text, self.font_title_sub, accent_r, (cx + 3, cy + 2)
-            )
-            self.hud.draw_text(
-                self.screen, title_text, self.font_title_sub, title_col, (cx, cy)
-            )
-            self.hud.draw_text(
-                self.screen, epilogue_text, self.hud.font_small, sub_col, (cx, cy + 56)
-            )
-            self.hud.draw_text(
+        elif self.state == State.FINAL_BATTLE:
+            shake_dx = 0
+            shake_dy = 0
+            if self.screen_shake_timer > 0.0:
+                mag = max(1, int(self.screen_shake_intensity))
+                shake_dx = random.randint(-mag, mag)
+                shake_dy = random.randint(-mag, mag)
+
+            self.world_surface.fill((10, 6, 16))
+            if self.final_arena_map is not None:
+                self.final_arena_map.draw(self.world_surface, self.camera_x - shake_dx, self.camera_y - shake_dy)
+            if self.final_sans_ally is not None:
+                self.final_sans_ally.draw(self.world_surface, self.camera_x - shake_dx, self.camera_y - shake_dy)
+            if self.player.alive():
+                self.player.draw_extras(self.world_surface, self.camera_x - shake_dx, self.camera_y - shake_dy)
+            if (
+                self.final_mohg_boss is not None
+                and self.final_mohg_boss.alive()
+                and hasattr(self.final_mohg_boss, "draw_extras")
+            ):
+                self.final_mohg_boss.draw_extras(self.world_surface, self.camera_x - shake_dx, self.camera_y - shake_dy)
+            for sprite in self.all_sprites:
+                if sprite.alive():
+                    self.world_surface.blit(
+                        sprite.image,
+                        sprite.rect.move(-(self.camera_x - shake_dx), -(self.camera_y - shake_dy)),
+                    )
+            draw_player_bow_in_world(self.world_surface, self.player, self.camera_x - shake_dx, self.camera_y - shake_dy)
+            for arrow in self.player_arrows:
+                arrow.draw(self.world_surface, self.camera_x - shake_dx, self.camera_y - shake_dy)
+            self.bow_particles.draw(self.world_surface, self.camera_x - shake_dx, self.camera_y - shake_dy)
+            if self.final_mohg_boss is not None and hasattr(self.final_mohg_boss, "draw_world_effects"):
+                self.final_mohg_boss.draw_world_effects(self.world_surface, self.camera_x - shake_dx, self.camera_y - shake_dy)
+            for vfx in self.vfx_group:
+                vfx.draw(self.world_surface, self.camera_x - shake_dx, self.camera_y - shake_dy)
+            self.draw_parry_speed_lines(self.world_surface)
+            if not self.dialogue_box.active and not self.final_retry_modal.active and not self.inventory_ui.open_flag:
+                draw_bow_overlay_above_darkness(
+                    self.world_surface,
+                    self.player,
+                    self.player_arrows,
+                    self.camera_x,
+                    self.camera_y,
+                    self.player.bow_aim_world,
+                    elapsed=pygame.time.get_ticks() * 0.001,
+                )
+            self._blit_world_with_zoom()
+            self.hud.draw_gameplay_hud(self.screen)
+            if self.final_mohg_boss is not None and hasattr(self.final_mohg_boss, "draw_screen_overlay"):
+                self.final_mohg_boss.draw_screen_overlay(self.screen)
+            if self.final_mohg_boss is not None and getattr(self.final_mohg_boss, "title_card_active", False):
+                draw_boss_title_card(
+                    self.screen,
+                    self.title_card_surf,
+                    "mohg",
+                    getattr(self.final_mohg_boss, "title_card_timer", 0.0),
+                    self.font_title_sub,
+                    self.font_title_main,
+                )
+            if self.dialogue_box.active:
+                self.dialogue_box.draw(self.screen)
+            if not self.inventory_ui.open_flag and not self.minimap.enlarged and not self.dialogue_box.active:
+                self.timed_banners.draw(self.screen)
+            if self.minimap.enlarged:
+                self.minimap.draw_enlarged(
+                    self.screen, self.game_map, self.player, self.camera_x, self.camera_y
+                )
+            if self.inventory_ui.open_flag:
+                self.inventory_ui.draw(self.screen, self.player, key_state=self.throne_key_state)
+            if self.final_retry_modal.active:
+                self.final_retry_modal.draw(self.screen)
+
+        elif self.state == State.ENDING:
+            draw_ending_screen(
                 self.screen,
-                "THANKS FOR PLAYING INDIE CROSS",
-                self.hud.font_hud,
-                (215, 224, 240),
-                (cx, cy + 114),
-            )
-            self.hud.draw_text(
-                self.screen,
-                "Press ENTER or SPACE to Return to Menu",
-                self.hud.font_hud,
-                (165, 176, 202),
-                (cx, cy + 156),
+                self.ending_variant,
+                self.main_menu,
+                self.hud,
+                self.font_title_sub,
+                endings_unlocked=self.endings_unlocked,
             )
 
         # Layer 3 Foreground Screen-Breaking VFX Overlay (above ALL entities, camera zoom, and HUD!)
@@ -5952,9 +6638,8 @@ class Game:
 
             # Indie Cross Tutorial Rift Cutscene blackout / shrinking center cross-star / fade-in overlay
             if self.rift_blackout_alpha > 0:
-                bo = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
-                bo.fill((0, 0, 0, max(0, min(255, self.rift_blackout_alpha))))
-                self.screen.blit(bo, (0, 0))
+                self._fullscreen_fx_surf.fill((0, 0, 0, max(0, min(255, self.rift_blackout_alpha))))
+                self.screen.blit(self._fullscreen_fx_surf, (0, 0))
                 if self.rift_cutscene_active and self.rift_cutscene_stage == 4 and self.rift_cutscene_timer < 4.65:
                     # Shrinking glowing 4-point cross-star point at screen center during blackout hold
                     sp = max(0.0, 1.0 - (self.rift_cutscene_timer - 4.30) / 0.35)
@@ -5991,9 +6676,14 @@ class Game:
             # Crimson screen edge flash on Player Bloodloss burst
             if getattr(self.player, "bloodloss_proc_flash", 0.0) > 0.0:
                 bf = min(1.0, self.player.bloodloss_proc_flash / 0.45)
-                edge = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
-                pygame.draw.rect(edge, (220, 24, 48, int(130 * bf)), (0, 0, WIDTH, HEIGHT), 14)
-                self.screen.blit(edge, (0, 0))
+                self._fullscreen_fx_surf.fill((0, 0, 0, 0))
+                pygame.draw.rect(
+                    self._fullscreen_fx_surf,
+                    (220, 24, 48, int(130 * bf)),
+                    (0, 0, WIDTH, HEIGHT),
+                    14,
+                )
+                self.screen.blit(self._fullscreen_fx_surf, (0, 0))
 
             # Mohg top-level overlays (MOHG Title Card, TRĒS/DUO/ŪNUS, NIHIL!, DEMIGOD FELLED)
             if self.boss is not None and hasattr(self.boss, "draw_screen_overlay"):
@@ -6065,9 +6755,8 @@ class Game:
 
         # Smooth fade-out overlay when launching game from INDIE CROSS Main Menu
         if self.menu_fade_alpha > 1.0:
-            mf = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
-            mf.fill((0, 0, 0, max(0, min(255, int(self.menu_fade_alpha)))))
-            self.screen.blit(mf, (0, 0))
+            self._fullscreen_fx_surf.fill((0, 0, 0, max(0, min(255, int(self.menu_fade_alpha)))))
+            self.screen.blit(self._fullscreen_fx_surf, (0, 0))
 
         # Topmost transition overlay (Pixelated Iris Wipe or Respawn Fade)
         self.transition.draw(self.screen)

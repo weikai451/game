@@ -450,19 +450,23 @@ class Sans(BaseBoss):
             self.change_state(BossState.COOLDOWN, cooldown_duration=0.80)
 
     def clamp_player_to_arena(self):
-        """Strictly keep the player inside Sans's 4-way arena bounds (respects Debug Fly mode)."""
+        """
+        Strictly keep the player inside Sans's 4-way arena bounds (respects Debug Fly mode).
+        Guarantees collision_rect 4 sides lie strictly inside [arena_left_x, arena_right_x]
+        x [arena_ceiling_y, arena_floor_y] with ZERO floor-slab penetration (never arena_floor_y + 2!).
+        """
         p = self.target
         if p is None or not p.alive() or getattr(p, "is_flying", False):
             return
         prect = getattr(p, "collision_rect", p.rect)
         half_w = max(14.0, prect.width * 0.5)
         full_h = max(40.0, float(prect.height))
-        lo_x = float(self.arena_left_x) + half_w + 12.0
-        hi_x = float(self.arena_right_x) - half_w - 12.0
+        lo_x = float(self.arena_left_x) + half_w + 10.0
+        hi_x = float(self.arena_right_x) - half_w - 10.0
         if hi_x < lo_x:
             lo_x = hi_x = (float(self.arena_left_x) + float(self.arena_right_x)) * 0.5
-        lo_y = float(self.arena_ceiling_y) + full_h + 12.0
-        hi_y = float(self.arena_floor_y) + 2.0
+        lo_y = float(self.arena_ceiling_y) + full_h + 8.0
+        hi_y = float(self.arena_floor_y)
 
         changed = False
         nx = max(lo_x, min(hi_x, float(p.pos_x)))
@@ -481,18 +485,19 @@ class Sans(BaseBoss):
                 p.velocity_y = 0.0
             elif ny == hi_y and p.velocity_y > 0.0:
                 p.velocity_y = 0.0
+                p.on_ground = True
             changed = True
         if changed:
             p.sync_boxes()
 
     def safe_teleport_player(self, target_x, target_y, clear_momentum=True, set_vy=None):
         """
-        Safely teleport the target player strictly inside Sans's 4-way arena bounds:
-        - Accounts for player half-width & height (midbottom anchor)
-        - Checks against solid map collisions / arena barriers so collision push-out never ejects player
-        - Cancels in-progress Q-Dash & clears residual horizontal velocity
+        Single canonical player teleport entry for Sans:
+        - Strictly inside 4-way arena bounds with midbottom anchor & floor safety margin
+        - Verifies landing collision_rect does not overlap any solid map tile or arena barrier
+        - Cancels in-progress Q-Dash, knockback & drop-through timers
+        - Atomically synchronizes pos_x, pos_y, collision_rect, hurtbox & rect
         - Respects Debug Fly / Noclip mode (skips forced teleport while flying)
-        Returns (final_x, final_y).
         """
         p = self.target
         if p is None or not p.alive() or getattr(p, "is_flying", False):
@@ -506,7 +511,7 @@ class Sans(BaseBoss):
         if hi_x < lo_x:
             lo_x = hi_x = (float(self.arena_left_x) + float(self.arena_right_x)) * 0.5
         lo_y = float(self.arena_ceiling_y) + full_h + 24.0
-        hi_y = float(self.arena_floor_y)
+        hi_y = max(lo_y, float(self.arena_floor_y) - 1.0)
 
         fx = max(lo_x, min(hi_x, float(target_x)))
         fy = max(lo_y, min(hi_y, float(target_y)))
@@ -517,14 +522,13 @@ class Sans(BaseBoss):
             probe = pygame.Rect(0, 0, prect.width, prect.height)
             mid_x = (lo_x + hi_x) * 0.5
             found_free = False
-            for step in range(10):
+            for _step in range(12):
                 probe.midbottom = (int(round(fx)), int(round(fy)))
                 if not any(probe.colliderect(w) for w in solids):
                     found_free = True
                     break
-                # Nudge toward horizontal arena center and gently lower toward floor
                 fx += (mid_x - fx) * 0.30
-                fy = min(hi_y, fy + 18.0)
+                fy = min(hi_y, fy + 16.0)
                 fx = max(lo_x, min(hi_x, fx))
             if not found_free:
                 fx = mid_x
@@ -535,6 +539,8 @@ class Sans(BaseBoss):
             p.dash_timer = 0.0
             p.velocity_x = 0.0
             p.knockback_vel_x = 0.0
+            p.drop_through_timer = 0.0
+            p.air_stay_timer = 0.0
 
         p.pos_x = float(fx)
         p.pos_y = float(fy)

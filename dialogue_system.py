@@ -69,8 +69,8 @@ class DialogueBox:
                 fh = sheet.get_height()
                 head = sheet.subsurface(pygame.Rect(0, 0, fw, min(fh, int(fh * 0.58)))).copy()
                 return pygame.transform.scale(head, (84, 62))
-            except Exception:
-                pass
+            except (pygame.error, OSError) as exc:
+                print(f"[DialogueBox] Warning: failed loading Sans portrait '{path}': {exc}")
         return None
 
     def _load_mohg_portrait(self):
@@ -84,8 +84,8 @@ class DialogueBox:
                 crop.clamp_ip(pygame.Rect(0, 0, fw, sh))
                 head = sheet.subsurface(crop).copy()
                 return pygame.transform.scale(head, (92, 86))
-            except Exception:
-                pass
+            except (pygame.error, OSError) as exc:
+                print(f"[DialogueBox] Warning: failed loading Mohg portrait '{path}': {exc}")
         return None
 
     def _configure_style(self, speaker, portrait, voice, highlight_last, theme, skippable):
@@ -321,10 +321,7 @@ class DialogueBox:
             if cur_count > self._last_char_count:
                 ch = line[cur_count - 1]
                 if self.voice and ch not in (" ", "*", "."):
-                    try:
-                        get_audio().play_sfx(self.voice)
-                    except Exception:
-                        pass
+                    get_audio().play_sfx(self.voice)
                 self._last_char_count = cur_count
 
     @staticmethod

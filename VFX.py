@@ -1501,11 +1501,13 @@ class HomingBoneVFX(BaseVFX):
         cyan=False,
         damage=15,
         hitbox_list=None,
+        owner="boss",
     ):
         super().__init__(x, y, duration=windup + duration, hitbox=None)
         self.windup = max(0.05, float(windup))
         self.speed = float(speed)
         self.damage = damage
+        self.owner = str(owner)
         self.is_blue = bool(cyan)
         self.attack_type = "blue" if self.is_blue else "white"
         self.hitbox_list = hitbox_list
@@ -1547,7 +1549,7 @@ class HomingBoneVFX(BaseVFX):
             hb_rect.center = (int(round(self.pos_x)), int(round(self.pos_y)))
             kb = 230.0 if self.vx >= 0 else -230.0
             hb = Hitbox(
-                owner="boss",
+                owner=self.owner,
                 rect=hb_rect,
                 damage=self.damage,
                 knockback_x=kb,

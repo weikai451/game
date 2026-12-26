@@ -13,6 +13,7 @@ class HUD:
         self.font_mid = get_pixel_font(33)
         self.font_small = get_pixel_font(22)
         self.font_hud = get_pixel_font(16)
+        self._prompt_overlay_surf = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
 
         self.player_display_hp = float(getattr(player, "player_hp", 100))
         self.boss_display_hp = (
@@ -286,9 +287,8 @@ class HUD:
     # =========================================================================
 
     def draw_tutorial_prompt(self, screen, selected_option=0):
-        overlay = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
-        overlay.fill((10, 10, 20, 185))
-        screen.blit(overlay, (0, 0))
+        self._prompt_overlay_surf.fill((10, 10, 20, 185))
+        screen.blit(self._prompt_overlay_surf, (0, 0))
 
         box_w, box_h = 760, 400
         box_x = (WIDTH - box_w) // 2

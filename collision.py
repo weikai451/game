@@ -108,14 +108,36 @@ class CollisionSystem:
         hit_ceiling = False
         on_one_way = False
 
-        # ---------- A. Horizontal Movement (Solid Walls & Polygons ONLY; One-Way Platforms Ignored) ----------
-        entity_rect.x += dx_int
-        for wall in nearby_walls:
-            if entity_rect.colliderect(wall):
-                if dx_int > 0:
+        # ---------- A. Horizontal Movement (Sub-stepped to prevent high-speed dash tunneling past 28px barriers) ----------
+        max_step = 14
+        rem_x = dx_int
+        hit_h_wall = False
+        while rem_x != 0 and not hit_h_wall:
+            if abs(rem_x) > max_step:
+                step_x = max_step if rem_x > 0 else -max_step
+            else:
+                step_x = rem_x
+            rem_x -= step_x
+            entity_rect.x += step_x
+            for wall in nearby_walls:
+                if not entity_rect.colliderect(wall):
+                    continue
+                # Floor-graze protection: if feet only overlap the top <= 4px of a wide floor slab,
+                # rest cleanly on top of the floor instead of horizontally ejecting across the map!
+                if (
+                    wall.width >= 64
+                    and entity_rect.top < wall.top
+                    and 0 < (entity_rect.bottom - wall.top) <= 4
+                ):
+                    entity_rect.bottom = wall.top
+                    on_ground = True
+                    continue
+                if step_x > 0:
                     entity_rect.right = wall.left
-                elif dx_int < 0:
+                elif step_x < 0:
                     entity_rect.left = wall.right
+                hit_h_wall = True
+                break
 
         for polygon in nearby_polygons:
             mtv = self.polygon_mtv(entity_rect, polygon)

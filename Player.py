@@ -398,6 +398,68 @@ class Player(pygame.sprite.Sprite):
         """Immediately cancel bow drawing without firing an arrow or consuming quiver ammo."""
         self.is_drawing_bow = False
         self.bow_charge_timer = 0.0
+
+    def clear_combat_lock_momentum(self):
+        """
+        Safely halt horizontal inertia, active Q-Dash, attack & bow states when entering
+        dialogue or a Boss INTRO lock — prevents frozen dash/knockback bursts on unlock!
+        """
+        self.velocity_x = 0.0
+        self.knockback_vel_x = 0.0
+        self.holding_move_key = False
+        self.is_dashing = False
+        self.dash_timer = 0.0
+        self.dash_iframe_timer = 0.0
+        self.is_attacking = False
+        self.is_down_slashing = False
+        self.is_blocking = False
+        self.drop_through_timer = 0.0
+        self.air_stay_timer = 0.0
+        self._clear_attack_hitbox()
+        self.cancel_bow_draw()
+        self.sync_boxes()
+
+    def settle_locked_physics(self, dt, map_width):
+        """
+        Keep a locked player naturally grounded during dialogue / Boss INTRO cutscenes:
+        if triggered mid-air (e.g. jump/dash over trigger line), smoothly settle downward
+        with gravity instead of freezing in mid-air or bursting when control returns.
+        """
+        self.clear_combat_lock_momentum()
+        if self.is_flying:
+            self.velocity_y = 0.0
+            self.sync_boxes()
+            return
+        if not self.on_ground:
+            step_dt = max(0.0, min(0.05, float(dt)))
+            self.velocity_y = min(980.0, max(0.0, self.velocity_y) + self.gravity * step_dt)
+            dy = self.velocity_y * step_dt
+            if self.game_map is not None:
+                self.collision_rect.midbottom = (int(round(self.pos_x)), int(round(self.pos_y)))
+                on_ground_now, _ = self.game_map.move_with_collisions(
+                    self.collision_rect, 0.0, dy, drop_through=False
+                )
+                self.pos_x = float(self.collision_rect.centerx)
+                self.pos_y = float(self.collision_rect.bottom)
+                if on_ground_now:
+                    self.velocity_y = 0.0
+                    self.on_ground = True
+                    self.is_jumping = False
+            else:
+                self.pos_y += dy
+                if self.pos_y >= self.ground_y:
+                    self.pos_y = float(self.ground_y)
+                    self.velocity_y = 0.0
+                    self.on_ground = True
+                    self.is_jumping = False
+        else:
+            self.velocity_y = 0.0
+            self.is_jumping = False
+        self.animator.play("idle")
+        self.image = self.animator.update_get_image(self.animation_speed["idle"], dt_scale=dt * 60.0)
+        if self.flip:
+            self.image = pygame.transform.flip(self.image, True, False).convert_alpha()
+        self.sync_boxes()
         self.bow_charge_ratio = 0.0
         self.bow_full_notified = False
         self.bow_full_flash_timer = 0.0
@@ -667,6 +729,8 @@ class Player(pygame.sprite.Sprite):
             self.velocity_y = 140.0
             self.pos_y += 3.0
             self.animator.play("Jump", force_reset=True)
+            from audio_manager import get_audio
+            get_audio().play_sfx("drop_down")
             return
 
         if self.on_ground:

@@ -198,11 +198,22 @@ def test_2_vergil_three_difficulties_bgm_bounds_drop_and_reentry(game):
             game.player.teleport(ret_rift.rect.centerx, 656.0)
             step_game(game, 0.15)
             game.handle_interact_key()
-            step_game(game, 2.2)
-            assert game.is_main_world(), "Return Rift must return to main_world.tmx!"
-            assert abs(game.player.pos_x - 848.0) <= 20.0
+            step_game(game, 0.25)
+            assert game.state == State.ENDING_CUTSCENE, (
+                f"Return Rift after Vergil defeat must trigger ENDING_CUTSCENE, got {game.state}"
+            )
+            assert game.ending_cutscene is not None and game.ending_cutscene.mode == "normal"
 
-            # Re-enter Vergil Rift portal after defeat -> empty arena, no Vergil respawn!
+            # Return to 4F Throne Room (keep_progress=True) & re-enter Vergil Rift -> empty arena, no Vergil respawn!
+            game.ending_cutscene.active = False
+            game.state = State.PLAYING
+            game.new_game(
+                map_path="map/main_world.tmx",
+                is_tutorial=False,
+                spawn_pos=(848.0, 560.0),
+                keep_progress=True,
+            )
+            step_game(game, 0.15)
             rift = next(t for t in game.triggers if getattr(t, "portal_style", "") == "vergil_rift")
             assert rift.dormant, "Vergil Rift should show calm dormant state after defeat!"
             game.player.teleport(rift.rect.centerx, 560.0)
@@ -283,8 +294,10 @@ def test_3_audit_fixes_saves_and_stress(game):
     game.player.teleport(ret_rift.rect.centerx, 656.0)
     step_game(game, 0.15)
     game.handle_interact_key()
-    step_game(game, 2.2)
+    step_game(game, 0.25)
     assert "yamato_shard" in game.player.owned_charms, "YAMATO SHARD must auto-backfill on map exit!"
+    game.ending_cutscene.active = False
+    game.state = State.PLAYING
 
     # 5) P1-3: DEBUG [K] clears Sans screen_blackout_timer & title_card_active
     game.debug_mode = True

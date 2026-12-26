@@ -660,6 +660,7 @@ class Mohg(BaseBoss):
         self.title_card_active = False
         self.title_card_timer = 0.0
         self.title_card_style = "mohg"
+        self.bgm_track = "bgm_mohg"
         self.intro_duration = 2.10  # Unified 2.10s full-screen Title Card matching Vergil & Sans!
         self.intro_emerge_duration = 2.20
         self.intro_phase = "idle"
@@ -738,13 +739,14 @@ class Mohg(BaseBoss):
         self.register_vfx(pool, self._last_vfx_group)
         return pool
 
-    def begin_intro_cutscene(self, quick_retry=False):
+    def begin_intro_cutscene(self, quick_retry=False, skip_dialogue=False):
         self.dormant = False
         self.state = BossState.INTRO
         self.attack_phase = AttackPhase.NONE
         self.state_timer = 0.0
         self.intro_progress = 0.0
         self.intro_quick_retry = bool(quick_retry)
+        self.intro_skip_dialogue = bool(skip_dialogue)
         self.intro_emerge_duration = 0.65 if self.intro_quick_retry else 2.20
         self.intro_phase = "emerge"
         self.intro_dialogue_requested = False
@@ -775,7 +777,7 @@ class Mohg(BaseBoss):
         get_audio().play_sfx("encounter")
         if not self._bgm_started_this_fight:
             self._bgm_started_this_fight = True
-            get_audio().play_bgm("bgm_mohg", loops=-1)
+            get_audio().play_bgm(getattr(self, "bgm_track", "bgm_mohg"), loops=-1)
 
     def skip_intro_to_fight(self):
         """Instant skip (used on retries via ESC) directly into active combat + BGM."""
@@ -793,7 +795,7 @@ class Mohg(BaseBoss):
         self.pose = "IDLE"
         if not self._bgm_started_this_fight:
             self._bgm_started_this_fight = True
-            get_audio().play_bgm("bgm_mohg", loops=-1)
+            get_audio().play_bgm(getattr(self, "bgm_track", "bgm_mohg"), loops=-1)
 
     def on_parried(self):
         """Reward Perfect Parry on Mohg's melee sweep or winged dive with a clean stagger window."""
@@ -983,6 +985,9 @@ class Mohg(BaseBoss):
                     random.choice(((225, 34, 58), (150, 16, 36), (255, 198, 122), (96, 12, 26))),
                 ])
             if self.state_timer >= self.intro_emerge_duration:
+                if getattr(self, "intro_skip_dialogue", False):
+                    self.on_intro_dialogue_done()
+                    return
                 self.intro_phase = "dialogue"
                 self.waiting_for_dialogue = True
                 self.intro_dialogue_requested = True

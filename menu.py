@@ -447,6 +447,7 @@ class SaveSlotMenu:
         self.crimson = (230, 46, 77)
         self.white = (242, 248, 255)
         self.dim = (108, 114, 136)
+        self._overlay_surf = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
 
     def open(self, mode, default_slot_id=1, active_slot_id=1):
         self.mode = mode
@@ -598,9 +599,8 @@ class SaveSlotMenu:
 
     def draw(self, screen, slots, overlay_only=False):
         if overlay_only:
-            dim = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
-            dim.fill((7, 8, 15, 205))
-            screen.blit(dim, (0, 0))
+            self._overlay_surf.fill((7, 8, 15, 205))
+            screen.blit(self._overlay_surf, (0, 0))
 
         # Heading
         if self.mode == "NEW":
@@ -744,9 +744,8 @@ class SaveSlotMenu:
         # Inline confirmation dialog (OVERWRITE? / DELETE?)
         if self.confirm is not None:
             action, sid, choice_idx = self.confirm
-            shade = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
-            shade.fill((0, 0, 0, 155))
-            screen.blit(shade, (0, 0))
+            self._overlay_surf.fill((0, 0, 0, 155))
+            screen.blit(self._overlay_surf, (0, 0))
 
             box, yes_r, no_r = self._confirm_rects()
             pygame.draw.rect(screen, (10, 14, 26), box, border_radius=4)
