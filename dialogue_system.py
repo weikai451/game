@@ -103,6 +103,15 @@ class DialogueBox:
         self.on_complete = on_complete
         self.active = bool(self.lines)
 
+    def reset(self):
+        """Force-close dialogue and discard any pending on_complete callback (safe on New Game / Main Menu)."""
+        self.active = False
+        self.lines = []
+        self.line_index = 0
+        self.char_progress = 0.0
+        self._last_char_count = 0
+        self.on_complete = None
+
     def skip(self):
         """Immediately finish the current dialogue and invoke on_complete."""
         if not self.active:

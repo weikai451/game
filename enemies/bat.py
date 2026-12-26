@@ -365,7 +365,7 @@ class Bat(pygame.sprite.Sprite):
     def take_damage(self, damage=12, vfx_group=None, ignore_invuln=False):
         if (not ignore_invuln and self.hit_invuln_timer > 0.0) or self.hp <= 0 or self.is_dead:
             return
-        self.hp = max(0.0, round(self.hp - max(0.5, float(damage)), 2))
+        self.hp = max(0.0, round(self.hp - max(1.0, float(damage)), 2))
         self.hit_flash_timer = 0.20
         if not ignore_invuln:
             self.hit_invuln_timer = 0.16
@@ -424,8 +424,8 @@ class Bat(pygame.sprite.Sprite):
                      special_flags=pygame.BLEND_RGB_ADD)
         surface.blit(eye, (ox, oy))
 
-    def be_attacked(self, damage=12, vfx_group=None):
-        self.take_damage(damage, vfx_group=vfx_group)
+    def be_attacked(self, damage=12, vfx_group=None, ignore_invuln=False):
+        self.take_damage(damage, vfx_group=vfx_group, ignore_invuln=ignore_invuln)
 
     def on_parried(self):
         """完美格擋：被彈開、暈比較久。"""

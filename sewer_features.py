@@ -37,6 +37,7 @@ class AcidPit:
         self.timer = random.uniform(0.0, 6.0)
         self.bubbles = []   # [[wx, wy, vy, r, life]]
         self.splashes = []  # [[wx, wy, vx, vy, life]]
+        self._body_surf = pygame.Surface((max(1, self.rect.width), max(1, self.rect.height)), pygame.SRCALPHA)
 
     def spawn_splash(self, wx, wy=None):
         sy = float(self.rect.top + 4) if wy is None else float(wy)
@@ -94,8 +95,8 @@ class AcidPit:
         if sr.right < 0 or sr.left > sw or sr.bottom < 0 or sr.top > sh:
             return
 
-        # 1. Translucent deep toxic-green liquid body (#1F7A2E) + darker bottom depth band
-        body = pygame.Surface((sr.width, sr.height), pygame.SRCALPHA)
+        # 1. Translucent deep toxic-green liquid body (#1F7A2E) + darker bottom depth band (reused buffer)
+        body = self._body_surf
         body.fill((31, 122, 46, 205))
         deep_h = max(8, sr.height // 3)
         pygame.draw.rect(body, (16, 74, 26, 230), (0, sr.height - deep_h, sr.width, deep_h))
@@ -280,6 +281,10 @@ class WaygateConfirmModal:
         self.title_font = get_pixel_font(30)
         self.body_font = get_pixel_font(20)
         self.btn_font = get_pixel_font(22)
+        self._veil_surf = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
+        self._veil_surf.fill((6, 4, 8, 178))
+        self._panel_surf = pygame.Surface((560, 252), pygame.SRCALPHA)
+        self._panel_surf.fill((12, 8, 14, 238))
 
     def open(self, trigger):
         self.active = True
@@ -346,18 +351,14 @@ class WaygateConfirmModal:
         if not self.active:
             return
 
-        # 1. Solemn full-screen dim veil
-        veil = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
-        veil.fill((6, 4, 8, 178))
-        screen.blit(veil, (0, 0))
+        # 1. Solemn full-screen dim veil (cached buffer)
+        screen.blit(self._veil_surf, (0, 0))
 
-        # 2. Central horizontal Elden Ring–style dark strip panel
+        # 2. Central horizontal Elden Ring–style dark strip panel (cached buffer)
         pw, ph = 560, 252
         px = (WIDTH - pw) // 2
         py = (HEIGHT - ph) // 2
-        panel = pygame.Surface((pw, ph), pygame.SRCALPHA)
-        panel.fill((12, 8, 14, 238))
-        screen.blit(panel, (px, py))
+        screen.blit(self._panel_surf, (px, py))
 
         # Thin dark-gold (#C8A86B) outer top/bottom rules + inner crimson (#E62E4D) hairline
         gold = (200, 168, 107)
@@ -400,3 +401,214 @@ class WaygateConfirmModal:
             txt_col = (255, 245, 235) if is_sel else (150, 144, 156)
             lbl = self.btn_font.render(label, False, txt_col)
             screen.blit(lbl, lbl.get_rect(center=rect.center))
+
+
+# ======================================================================
+# Mohg Arena Central Blood Altar (Transforms ??? KEY -> THRONE KEY)
+# ======================================================================
+MOHG_ALTAR_POS = (800, 656)  # Exact horizontal center of map/mohg_arena.tmx (1600 x 768)
+
+
+class BloodAltar:
+    """
+    Central Blood Chalice Altar in Mohg's Arena (x=800, floor y=656):
+      - Dormant & non-interactable while Mohg is undefeated.
+      - Once Mohg is defeated & player holds ??? KEY ('unknown'): pulses with crimson/gold
+        embers and shows [E] TRANSFORM KEY.
+      - Pressing [E] plays a 1.35s transformation ritual -> permanently grants THRONE KEY.
+      - Once transformed ('throne_key'): quiet ambient glow, no prompt or replay.
+      - If Mohg defeated with 'none' key: shows [E] EXAMINE -> pressing [E] returns
+        'NEED_UNKNOWN_KEY' safely without crashing.
+    """
+
+    _SPRITE_CACHE = None
+
+    def __init__(self, x=MOHG_ALTAR_POS[0], ground_y=MOHG_ALTAR_POS[1]):
+        self.pos_x = float(x)
+        self.pos_y = float(ground_y)
+        self.sprite = self._get_pedestal_sprite()
+        w, h = self.sprite.get_size()
+        self.rect = pygame.Rect(0, 0, w, h)
+        self.rect.midbottom = (int(round(self.pos_x)), int(round(self.pos_y)))
+        self.interaction_rect = self.rect.inflate(76, 32)
+        self.can_interact = False
+        self.anim_timer = 0.0
+
+        self.ritual_active = False
+        self.ritual_timer = 0.0
+        self.ritual_duration = 1.35
+        self._ritual_flashed = False
+        self._ritual_callback = None
+        self.embers = []
+
+    @classmethod
+    def _get_pedestal_sprite(cls):
+        if cls._SPRITE_CACHE is not None:
+            return cls._SPRITE_CACHE
+        # Crisp 1x -> 3x NEAREST obsidian & antique-gold Blood Chalice Pedestal (24x28 -> 72x84)
+        low = pygame.Surface((24, 28), pygame.SRCALPHA)
+        out = (12, 6, 14)
+        obs_d = (26, 14, 24)
+        obs_m = (48, 26, 38)
+        obs_h = (74, 42, 56)
+        gold_d = (118, 82, 36)
+        gold_m = (188, 148, 78)
+        gold_h = (242, 212, 138)
+        crim = (186, 26, 48)
+        crim_h = (240, 68, 88)
+
+        # Stepped obsidian base strictly grounded at y = 27
+        pygame.draw.rect(low, obs_d, (2, 24, 20, 4))
+        pygame.draw.rect(low, obs_m, (4, 21, 16, 3))
+        pygame.draw.rect(low, gold_d, (4, 21, 16, 1))
+        # Fluted pillar column
+        pygame.draw.rect(low, obs_d, (7, 11, 10, 10))
+        pygame.draw.rect(low, obs_m, (8, 11, 8, 10))
+        pygame.draw.rect(low, obs_h, (9, 12, 2, 8))
+        pygame.draw.rect(low, crim, (11, 13, 2, 6))
+        # Ornate gold ritual basin / chalice top
+        pygame.draw.polygon(low, gold_d, [(3, 6), (21, 6), (17, 11), (7, 11)])
+        pygame.draw.polygon(low, gold_m, [(4, 6), (20, 6), (16, 10), (8, 10)])
+        pygame.draw.line(low, gold_h, (4, 6), (19, 6), 1)
+        # Blood reservoir inside basin
+        pygame.draw.rect(low, crim, (6, 5, 12, 2))
+        pygame.draw.rect(low, crim_h, (9, 4, 6, 1))
+        # Crisp 1px silhouette outline around bottom edge
+        pygame.draw.rect(low, out, (2, 24, 20, 4), 1)
+
+        cls._SPRITE_CACHE = pygame.transform.scale(low, (72, 84))
+        return cls._SPRITE_CACHE
+
+    def is_interactable(self, mohg_defeated, key_state):
+        if not mohg_defeated or self.ritual_active:
+            return False
+        return str(key_state) in ("unknown", "none")
+
+    def start_ritual(self, on_complete):
+        if self.ritual_active:
+            return
+        self.ritual_active = True
+        self.ritual_timer = 0.0
+        self._ritual_flashed = False
+        self._ritual_callback = on_complete
+        self.can_interact = False
+        get_audio().play_sfx("blaster_charge")
+
+    def update(self, dt, player, mohg_defeated, key_state):
+        self.anim_timer += dt
+
+        active_glow = bool(mohg_defeated) and (str(key_state) == "unknown" or self.ritual_active)
+        rate = 34.0 if self.ritual_active else (14.0 if active_glow else 0.0)
+        if rate > 0.0 and random.random() < min(1.0, dt * rate):
+            self.embers.append([
+                self.pos_x + random.uniform(-34.0, 34.0),
+                self.pos_y - random.uniform(52.0, 76.0),
+                random.uniform(-16.0, 16.0),
+                random.uniform(-92.0, -40.0),
+                random.uniform(0.45, 0.90),
+                random.choice(((230, 46, 77), (240, 198, 108), (255, 118, 132))),
+            ])
+        alive_e = []
+        for e in self.embers:
+            e[0] += e[2] * dt
+            e[1] += e[3] * dt
+            e[4] -= dt
+            if e[4] > 0.0:
+                alive_e.append(e)
+        self.embers = alive_e
+
+        if self.ritual_active:
+            self.ritual_timer += dt
+            if not self._ritual_flashed and self.ritual_timer >= 0.78:
+                self._ritual_flashed = True
+                get_audio().play_sfx("checkpoint_heal")
+                get_audio().play_sfx("level_clear")
+            if self.ritual_timer >= self.ritual_duration:
+                self.ritual_active = False
+                cb = self._ritual_callback
+                self._ritual_callback = None
+                if callable(cb):
+                    cb()
+            return
+
+        if not self.is_interactable(mohg_defeated, key_state) or player is None or not player.alive():
+            self.can_interact = False
+            return
+        prect = getattr(player, "collision_rect", player.rect)
+        was_in = self.can_interact
+        self.can_interact = self.interaction_rect.colliderect(prect)
+        if not was_in and self.can_interact:
+            get_audio().play_sfx("prompt_pop")
+
+    def draw(self, surface, camera_x, camera_y, font, mohg_defeated, key_state):
+        sx = int(round(self.pos_x - camera_x))
+        by = int(round(self.pos_y - camera_y))
+        sw, sh = surface.get_size()
+        if sx < -140 or sx > sw + 140 or by < -80 or by > sh + 160:
+            return
+
+        if mohg_defeated:
+            pulse = 0.5 + 0.5 * math.sin(self.anim_timer * (7.5 if self.ritual_active else 3.8))
+            if str(key_state) == "unknown" or self.ritual_active:
+                rad = int(52 + 16 * pulse + (22 if self.ritual_active else 0))
+                aura = pygame.Surface((rad * 2 + 8, rad * 2 + 8), pygame.SRCALPHA)
+                ac = (rad + 4, rad + 4)
+                pygame.draw.circle(aura, (190, 22, 46, int(68 + 52 * pulse)), ac, rad)
+                pygame.draw.circle(aura, (228, 188, 102, int(72 + 54 * pulse)), ac, max(10, int(rad * 0.58)), 3)
+                surface.blit(aura, (sx - rad - 4, by - 66 - rad - 4))
+            elif str(key_state) == "throne_key":
+                rad = 34
+                aura = pygame.Surface((rad * 2 + 4, rad * 2 + 4), pygame.SRCALPHA)
+                pygame.draw.circle(aura, (200, 168, 107, 42), (rad + 2, rad + 2), rad)
+                surface.blit(aura, (sx - rad - 2, by - 64 - rad - 2))
+
+        surface.blit(self.sprite, self.rect.move(-camera_x, -camera_y))
+
+        for px, py, _, _, life, col in self.embers:
+            sz = 4 if life > 0.35 else 3
+            pygame.draw.rect(surface, col, (int(px - camera_x) - sz // 2, int(py - camera_y) - sz // 2, sz, sz))
+
+        if self.ritual_active:
+            from charms import draw_key_icon
+            p = min(1.0, self.ritual_timer / max(0.05, self.ritual_duration))
+            rise = math.sin(min(1.0, p / 0.78) * math.pi * 0.5) * 44.0
+            ky = by - 92 - int(round(rise))
+            cur_state = "throne_key" if self._ritual_flashed else "unknown"
+            k_rect = pygame.Rect(0, 0, 44, 44)
+            k_rect.center = (sx, ky)
+            if 0.65 <= self.ritual_timer <= 1.15:
+                fp = (self.ritual_timer - 0.65) / 0.50
+                fr = int(16 + 76 * fp)
+                fa = max(0, min(255, int(235 * (1.0 - fp))))
+                ring = pygame.Surface((fr * 2 + 8, fr * 2 + 8), pygame.SRCALPHA)
+                pygame.draw.circle(ring, (255, 224, 152, fa), (fr + 4, fr + 4), fr, 4)
+                pygame.draw.circle(ring, (230, 46, 77, fa), (fr + 4, fr + 4), max(4, fr - 8), 2)
+                surface.blit(ring, (sx - fr - 4, ky - fr - 4))
+            draw_key_icon(surface, cur_state, k_rect, elapsed=self.anim_timer * 2.0)
+            return
+
+        if self.can_interact and mohg_defeated:
+            if str(key_state) == "unknown":
+                draw_floating_prompt_box(
+                    surface,
+                    self.pos_x,
+                    self.rect.top - 18,
+                    camera_x,
+                    camera_y,
+                    "[E] TRANSFORM KEY",
+                    font,
+                    border_color=(228, 188, 102),
+                    text_color=(255, 242, 212),
+                )
+            elif str(key_state) == "none":
+                draw_floating_prompt_box(
+                    surface,
+                    self.pos_x,
+                    self.rect.top - 18,
+                    camera_x,
+                    camera_y,
+                    "[E] EXAMINE",
+                    font,
+                    border_color=(180, 74, 92),
+                    text_color=(235, 220, 222),
+                )

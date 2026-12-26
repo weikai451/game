@@ -219,12 +219,12 @@
     <property name="target" value="boss3_arena.tmx"/>
    </properties>
   </object>
-  <object id="113" name="To Final Boss" x="256" y="496" width="96" height="128">
+  <object id="113" name="Vergil Rift" x="676" y="424" width="88" height="136">
    <properties>
-    <property name="require_boss" value="boss3"/>
-    <property name="spawn_x" type="int" value="280"/>
-    <property name="spawn_y" type="int" value="672"/>
-    <property name="target" value="boss5_arena.tmx"/>
+    <property name="spawn_x" type="int" value="260"/>
+    <property name="spawn_y" type="int" value="656"/>
+    <property name="target" value="vergil_arena.tmx"/>
+    <property name="vergil_rift" type="bool" value="true"/>
    </properties>
   </object>
   <object id="126" name="Left Lift" x="24" y="2000" width="288" height="16">

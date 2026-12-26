@@ -16,7 +16,7 @@ DIFFICULTY_CONFIGS: Dict[str, Dict[str, Any]] = {
     "normal": {
         "id": "normal",
         "label": "NORMAL",
-        "subtitle": "0.6x  |  BOSS: PHASE 2",
+        "subtitle": "BOSS: PHASE 2",
         "color": (0, 216, 255),       # Cyan #00D8FF
         "enemy_hp_mult": 0.6,
         "enemy_damage_mult": 0.6,
@@ -28,7 +28,7 @@ DIFFICULTY_CONFIGS: Dict[str, Dict[str, Any]] = {
     "hard": {
         "id": "hard",
         "label": "HARD",
-        "subtitle": "0.8x  |  BOSS: PHASE 1-2",
+        "subtitle": "BOSS: PHASE 1-2",
         "color": (255, 176, 32),      # Amber Gold #FFB020
         "enemy_hp_mult": 0.8,
         "enemy_damage_mult": 0.8,
@@ -40,7 +40,7 @@ DIFFICULTY_CONFIGS: Dict[str, Dict[str, Any]] = {
     "hell": {
         "id": "hell",
         "label": "HELL",
-        "subtitle": "1.0x ORIGINAL  |  BOSS: PHASE 1-3",
+        "subtitle": "ORIGINAL  |  BOSS: PHASE 1-3",
         "color": (230, 46, 77),       # Crimson #E62E4D
         "enemy_hp_mult": 1.0,
         "enemy_damage_mult": 1.0,

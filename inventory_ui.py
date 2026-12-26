@@ -12,7 +12,7 @@ import math
 import pygame
 from Settings import WIDTH, HEIGHT, get_pixel_font
 from audio_manager import get_audio
-from charms import CHARM_DEFS, CHARM_ORDER, draw_charm_icon
+from charms import CHARM_DEFS, CHARM_ORDER, draw_charm_icon, draw_key_icon
 
 
 class InventoryUI:
@@ -31,6 +31,10 @@ class InventoryUI:
         self.crimson = (230, 46, 77)
         self.white = (242, 248, 255)
         self.dim = (108, 114, 136)
+        self._shade_surf = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
+        self._shade_surf.fill((7, 8, 15, 205))
+        self._panel_bg_surf = pygame.Surface((680, 566), pygame.SRCALPHA)
+        self._panel_bg_surf.fill((10, 13, 24, 240))
 
     def open(self):
         self.open_flag = True
@@ -53,7 +57,7 @@ class InventoryUI:
         return pts
 
     def _panel_rect(self):
-        w, h = 680, 496
+        w, h = 680, 566
         return pygame.Rect((WIDTH - w) // 2, (HEIGHT - h) // 2, w, h)
 
     def _equipped_slot_rect(self, i, max_slots=3):
@@ -138,16 +142,12 @@ class InventoryUI:
         ok = player.toggle_equip_charm(charm_id)
         get_audio().play_sfx("sheathe" if ok else "block")
 
-    def draw(self, screen, player):
-        # Semi-transparent abyssal void backdrop
-        shade = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
-        shade.fill((7, 8, 15, 205))
-        screen.blit(shade, (0, 0))
+    def draw(self, screen, player, key_state="none"):
+        # Semi-transparent abyssal void backdrop (reused cached buffers)
+        screen.blit(self._shade_surf, (0, 0))
 
         panel = self._panel_rect()
-        bg = pygame.Surface((panel.width, panel.height), pygame.SRCALPHA)
-        bg.fill((10, 13, 24, 240))
-        screen.blit(bg, panel.topleft)
+        screen.blit(self._panel_bg_surf, panel.topleft)
         pygame.draw.rect(screen, self.cyan, panel, 2, border_radius=4)
         # Inner crimson accent corner lines
         pygame.draw.line(screen, self.crimson, (panel.left + 12, panel.top + 12), (panel.left + 44, panel.top + 12), 2)
@@ -209,6 +209,41 @@ class InventoryUI:
                 star_r = 7.0 + 1.5 * math.sin(self.elapsed * 6.0)
                 pts = self._star_points(cr.left - 12, cr.centery, star_r, 2.2, rot_rad=self.elapsed * 2.2)
                 pygame.draw.polygon(screen, self.cyan if is_owned else self.dim, pts)
+
+        # Section 2b: Independent KEY ITEMS Strip (does NOT occupy any of the 3 Charm slots!)
+        key_box = pygame.Rect(panel.x + 42, panel.y + 340, panel.width - 84, 62)
+        pygame.draw.rect(screen, (11, 14, 24), key_box, border_radius=4)
+        k_state = str(key_state or "none")
+        if k_state == "throne_key":
+            k_border = (228, 188, 102)
+            k_name = "THRONE KEY"
+            k_desc = "UNLOCKS THE THRONE ROOM"
+            k_col = (242, 206, 118)
+        elif k_state == "unknown":
+            k_border = (195, 68, 92)
+            k_name = "??? KEY"
+            k_desc = "AN UNKNOWN KEY..."
+            k_col = (224, 212, 224)
+        else:
+            k_border = (48, 56, 78)
+            k_name = "NO KEY ITEMS"
+            k_desc = ""
+            k_col = self.dim
+        pygame.draw.rect(screen, k_border, key_box, 2 if k_state != "none" else 1, border_radius=4)
+        k_tag = self.small_font.render("KEY ITEMS", False, (160, 176, 206))
+        screen.blit(k_tag, (key_box.x + 12, key_box.y + 6))
+        slot_r = pygame.Rect(key_box.x + 122, key_box.y + 10, 42, 42)
+        pygame.draw.rect(screen, (16, 18, 30), slot_r, border_radius=3)
+        pygame.draw.rect(screen, k_border, slot_r, 1, border_radius=3)
+        if k_state in ("unknown", "throne_key"):
+            draw_key_icon(screen, k_state, slot_r.inflate(-6, -6), elapsed=self.elapsed)
+            kn_s = self.name_font.render(k_name, False, k_col)
+            kd_s = self.small_font.render(k_desc, False, (206, 214, 232))
+            screen.blit(kn_s, (slot_r.right + 16, key_box.y + 10))
+            screen.blit(kd_s, (slot_r.right + 16, key_box.y + 38))
+        else:
+            kn_s = self.small_font.render(k_name, False, self.dim)
+            screen.blit(kn_s, kn_s.get_rect(midleft=(slot_r.right + 16, key_box.centery)))
 
         # Section 3: Concise selected charm info box
         info_box = pygame.Rect(panel.x + 42, panel.bottom - 124, panel.width - 84, 78)

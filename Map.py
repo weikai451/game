@@ -97,7 +97,9 @@ class GameMap:
         self.is_tutorial_map = "tutorial" in lower_path
         self.is_vestibule_map = "vestibule" in lower_path
         self.is_mohg_arena = "mohg_arena" in lower_path
+        self.is_vergil_arena = "vergil_arena" in lower_path
         self._mohg_bg_surf = None
+        self._vergil_bg_surf = None
         self.gold_floor_tile = (
             _load_cached_tile(os.path.join("assets", "tiles", "gold_hall_floor.png"))
             if (self.is_golden_hall or self.is_vestibule_map)
@@ -407,6 +409,13 @@ class GameMap:
             if self._mohg_bg_surf is None:
                 self._mohg_bg_surf = self._build_mohg_arena_surface()
             screen.blit(self._mohg_bg_surf, (-camera_x, -camera_y))
+            return
+
+        # 1b. Procedural pre-baked Dimensional Storm / Yamato Rift backdrop for Vergil Arena
+        if self.is_vergil_arena:
+            if self._vergil_bg_surf is None:
+                self._vergil_bg_surf = self._build_vergil_arena_surface()
+            screen.blit(self._vergil_bg_surf, (-camera_x, -camera_y))
             return
 
         # 1. Draw Tiled Image Layers & Tile Layers (with viewport culling)
@@ -720,6 +729,111 @@ class GameMap:
         # Subtle static dark-crimson bloodstains near the center floor
         for stain_x, stain_w in ((640, 96), (780, 140), (930, 82)):
             pygame.draw.rect(surf, (92, 16, 28), (stain_x, floor_y + 2, stain_w, 4))
+
+        return surf
+
+    def _build_vergil_arena_surface(self):
+        """
+        Pre-baked Dimensional Storm / Yamato Rift pixel arena (1600 x 768):
+        - Deep abyssal storm-blue sky bands with glowing cyan/violet spatial fractures
+        - Distant shattered gothic monolith arches & diagonal rain streaks
+        - Solid boundary pillars (x=0..112, x=1488..1600) & flat stone floor strictly at y=656
+        """
+        w, h = self.width, self.height
+        surf = pygame.Surface((w, h))
+
+        # 1. Stepped abyssal storm sky gradient
+        bands = [
+            (0, 130, (7, 10, 22)),
+            (130, 270, (11, 16, 36)),
+            (270, 420, (16, 24, 52)),
+            (420, 560, (20, 30, 62)),
+            (560, 656, (14, 20, 40)),
+        ]
+        for y0, y1, col in bands:
+            pygame.draw.rect(surf, col, (0, y0, w, y1 - y0))
+
+        # 2. Central luminous storm-moon / dimensional rift halo
+        cx, cy = w // 2, 260
+        glow = pygame.Surface((760, 420), pygame.SRCALPHA)
+        for rr, col in (
+            (320, (48, 30, 115, 34)),
+            (225, (18, 125, 195, 42)),
+            (130, (0, 216, 255, 48)),
+        ):
+            pygame.draw.ellipse(
+                glow, col, (380 - rr, 210 - int(rr * 0.56), rr * 2, int(rr * 1.12))
+            )
+        surf.blit(glow, (cx - 380, cy - 210))
+
+        # 3. Shattered Dimensional Sky Fissures (Yamato blue-violet cracks)
+        fissures = [
+            [(cx - 360, 120), (cx - 190, 178), (cx - 60, 152), (cx + 120, 212), (cx + 310, 146)],
+            [(cx - 120, 74), (cx - 14, 170), (cx + 46, 290), (cx + 18, 392)],
+            [(cx + 210, 54), (cx + 146, 162), (cx + 236, 264)],
+        ]
+        for pts in fissures:
+            pygame.draw.lines(surf, (92, 42, 185), False, pts, 7)
+            pygame.draw.lines(surf, (0, 216, 255), False, pts, 3)
+            pygame.draw.lines(surf, (230, 250, 255), False, pts, 1)
+
+        # 4. Distant shattered stone colonnade & broken monoliths
+        for px in range(170, w - 110, 185):
+            col_top = 86 + ((px // 185) % 3) * 44
+            pygame.draw.rect(surf, (16, 20, 38), (px - 20, col_top, 40, 656 - col_top))
+            pygame.draw.rect(surf, (30, 42, 74), (px - 16, col_top, 8, 656 - col_top))
+            pygame.draw.rect(surf, (8, 10, 22), (px - 20, col_top, 40, 656 - col_top), 2)
+            # Jagged broken top edge
+            pygame.draw.polygon(
+                surf,
+                (26, 36, 66),
+                [(px - 20, col_top), (px - 6, col_top - 16), (px + 8, col_top - 6), (px + 20, col_top)],
+            )
+            # Glowing cyan rune sigil near base of alternating pillars
+            if (px // 185) % 2 == 0:
+                pygame.draw.rect(surf, (0, 185, 235), (px - 2, 548, 4, 34))
+                pygame.draw.rect(surf, (195, 248, 255), (px - 1, 554, 2, 22))
+            # Distant pointed arch span
+            if px + 185 < w - 110:
+                pygame.draw.arc(surf, (22, 30, 56), (px + 18, 118, 150, 150), 0.0, 3.14159, 5)
+
+        # 5. Subtle static diagonal storm-rain pixel streaks
+        rain_surf = pygame.Surface((w, 656), pygame.SRCALPHA)
+        for rx in range(40, w, 58):
+            ry = (rx * 13) % 520
+            pygame.draw.line(rain_surf, (130, 215, 255, 34), (rx, ry), (rx - 14, ry + 54), 1)
+            ry2 = (rx * 29 + 190) % 560
+            pygame.draw.line(rain_surf, (165, 130, 255, 26), (rx + 22, ry2), (rx + 10, ry2 + 44), 1)
+        surf.blit(rain_surf, (0, 0))
+
+        # 6. Solid Left & Right Monolith Boundary Walls (x=0..112, x=1488..1600)
+        for col_rect in self.collisions:
+            if col_rect.width <= 128 and col_rect.height >= 400:
+                pygame.draw.rect(surf, (16, 20, 36), col_rect)
+                pygame.draw.rect(surf, (56, 98, 148), col_rect, 3)
+                for by in range(48, 656, 48):
+                    pygame.draw.line(
+                        surf, (28, 40, 68), (col_rect.left, by), (col_rect.right, by), 2
+                    )
+
+        # 7. Continuous Flat Slate Stone Brick Floor (strictly aligned at y = 656)
+        floor_y = 656
+        pygame.draw.rect(surf, (20, 26, 44), (0, floor_y, w, h - floor_y))
+        pygame.draw.rect(surf, (44, 78, 118), (0, floor_y, w, 5))
+        pygame.draw.line(surf, (125, 232, 255), (0, floor_y), (w, floor_y), 2)
+        brick_h = 24
+        brick_w = 56
+        for row_i, by in enumerate(range(floor_y + 5, h, brick_h)):
+            offset = (brick_w // 2) if (row_i % 2 == 1) else 0
+            pygame.draw.line(surf, (11, 14, 26), (0, by), (w, by), 2)
+            for bx in range(-offset, w, brick_w):
+                shade = (28, 36, 58) if ((bx // brick_w + row_i) % 3 == 0) else (22, 28, 48)
+                pygame.draw.rect(surf, shade, (bx + 2, by + 2, brick_w - 4, brick_h - 4))
+                pygame.draw.line(surf, (11, 14, 26), (bx, by), (bx, by + brick_h), 2)
+
+        # Subtle glowing cyan floor inlay marks near center stage
+        for mark_x, mark_w in ((620, 88), (756, 88), (892, 88)):
+            pygame.draw.rect(surf, (42, 145, 205), (mark_x, floor_y + 2, mark_w, 3))
 
         return surf
 

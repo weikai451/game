@@ -27,8 +27,8 @@ from Main import (
     MOHG_ARENA_PATH,
     MOHG_WAYGATE_SAFE_RETURN,
     VESTIBULE_PATH,
-    THRONE_ROOM_TRIGGER_X,
-    THRONE_ROOM_FLOOR_Y,
+    VERGIL_ARENA_PATH,
+    VERGIL_ARENA_FLOOR_Y,
 )
 from Game_state import State
 from mohg import (
@@ -184,8 +184,8 @@ def test_2_mohg_intro_dialogue_and_animations():
     assert g.boss.intro_phase == "title_card"
     assert g.boss.title_card_active
 
-    # Complete Title Card -> Battle starts!
-    step_frames(g, 95)
+    # Complete unified 2.10s Title Card -> Battle starts!
+    step_frames(g, 140)
     assert g.boss.state != BossState.INTRO, f"Intro soft-locked in {g.boss.state}/{g.boss.intro_phase}"
 
     # Verify retry quick-skip via ESC
@@ -220,25 +220,25 @@ def test_3_vergil_sprites_and_throne_room():
             bb = fr.get_bounding_rect(min_alpha=1)
             assert fh - bb.bottom == 0, f"{fn} f{i} has bottom gap {fh - bb.bottom}"
 
-    # Render Vergil live in the 4F Throne Room!
+    # Render Vergil live in the standalone Vergil Dimensional Rift Arena!
     g = Game()
     g.state = State.PLAYING
-    g.new_game(map_path=MAIN_WORLD_PATH, is_tutorial=False, spawn_pos=(THRONE_ROOM_TRIGGER_X - 40, THRONE_ROOM_FLOOR_Y))
+    g.new_game(map_path=VERGIL_ARENA_PATH, is_tutorial=False, spawn_pos=(520.0, VERGIL_ARENA_FLOOR_Y))
     g.boss_defeated["sans"] = True
     step_frames(g, 10)
     assert g.vergil_boss is not None
-    # Clear intro rift VFX so Vergil's unified sprite is 100% unobstructed on the 4F Throne Room floor
+    # Clear intro rift VFX so Vergil's unified sprite is 100% unobstructed on the arena floor
     g.vfx_group.empty()
     g.vergil_boss.clear_owned_attacks()
     g.vergil_boss.waiting_for_dialogue = False
     g.vergil_boss.state = BossState.CHASE
     g.vergil_boss.intro_progress = 1.0
     g.vergil_boss.title_card_active = False
-    g.vergil_boss.pos_x = 678.0
-    g.vergil_boss.pos_y = float(g.get_floor_y_at(678.0, default=560, ref_y=560))
-    g.vergil_boss.flip = False
-    g.player.pos_x = 840.0
-    g.player.pos_y = float(THRONE_ROOM_FLOOR_Y)
+    g.vergil_boss.pos_x = 1120.0
+    g.vergil_boss.pos_y = float(VERGIL_ARENA_FLOOR_Y)
+    g.vergil_boss.flip = True
+    g.player.pos_x = 560.0
+    g.player.pos_y = float(VERGIL_ARENA_FLOOR_Y)
     g.player.sync_boxes()
     g.boss = g.vergil_boss
     g.hud.boss = g.vergil_boss
@@ -250,7 +250,7 @@ def test_3_vergil_sprites_and_throne_room():
     out_p = os.path.join(SHOT_DIR, "vergil_throne_room_preview.png")
     pygame.image.save(g.screen, out_p)
     print("  Saved:", out_p)
-    print("  [PASS] Vergil backups intact, 0px grounding across all frames, 4F Throne Room rendered cleanly!")
+    print("  [PASS] Vergil backups intact, 0px grounding across all frames, standalone Vergil Arena rendered cleanly!")
 
 
 def test_4_timed_defeat_banners():

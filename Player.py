@@ -1359,6 +1359,7 @@ class Player(pygame.sprite.Sprite):
                     self.is_down_slashing = False
                     self.air_stay_timer = 0.0
                     self.pogo_bounce_count = 0
+                    self.air_dash_available = True
 
         # 5. State & Animation update + Footstep / Landing SFX
         if not was_on_ground and self.on_ground:

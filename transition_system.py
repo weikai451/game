@@ -111,26 +111,22 @@ class MapTrigger:
         return True
 
     def draw(self, screen, camera_x, camera_y, font, boss=None):
-        """Render pixel-art portal aura and floating prompts (`[E]` / `[S + SPACE]`)."""
+        """Render pixel-art portal body & aura (prompts are rendered in draw_prompt() above darkness!)."""
         if self.trigger_mode == "hole_jump":
-            if self.unlocked and self.can_interact and not self.is_locked(boss):
-                draw_floating_prompt_box(
-                    screen,
-                    self.rect.centerx,
-                    self.rect.top - 18,
-                    camera_x,
-                    camera_y,
-                    "[S + SPACE]",
-                    font,
-                    border_color=(255, 210, 90),
-                    text_color=(255, 248, 220),
-                )
             return
         if self.hidden or not self.unlocked:
             return
 
         if self.portal_style in ("waygate", "waygate_return"):
             self._draw_waygate(screen, camera_x, camera_y, font, boss=boss)
+            return
+
+        if self.portal_style == "return_1f":
+            self._draw_return_1f(screen, camera_x, camera_y, boss=boss)
+            return
+
+        if self.portal_style in ("vergil_rift", "vergil_return"):
+            self._draw_vergil_rift(screen, camera_x, camera_y, boss=boss)
             return
 
         cx, cy = self.rect.center
@@ -180,14 +176,258 @@ class MapTrigger:
         hi_surf = pygame.transform.scale(low_surf, (cur_w, cur_h))
         screen.blit(hi_surf, (sx - cur_w // 2, self.rect.bottom - camera_y - cur_h))
 
-        # Floating `[E] Enter Portal` prompt when player is nearby (interact portals only)
-        if (
-            self.trigger_mode == "interact"
-            and self.can_interact
-            and reveal >= 0.45
-            and not locked
-        ):
-            prompt_y = min(self.rect.top, self.rect.bottom - ph) - 8
+    def _draw_return_1f(self, screen, camera_x, camera_y, boss=None):
+        """
+        Distinct cool cyan & warm-white ancient stone return portal (Sewer End -> 1F).
+        Anchored strictly at midbottom = self.rect.midbottom (0px floating/sinking).
+        """
+        cx = self.rect.centerx
+        sx = int(round(cx - camera_x))
+        by = int(round(self.rect.bottom - camera_y))
+        sw, sh = screen.get_size()
+        if sx < -120 or sx > sw + 120 or by < -40 or by > sh + 160:
+            return
+
+        t = self.anim_timer
+        # Crisp 1x -> 2x NEAREST stone arch with cyan-white ascending light vortex
+        low_w, low_h = 36, 64
+        low = pygame.Surface((low_w, low_h), pygame.SRCALPHA)
+        # Stepped stone plinth grounded at bottom row (y = low_h - 1)
+        pygame.draw.rect(low, (74, 86, 108), (2, low_h - 4, low_w - 4, 4))
+        pygame.draw.rect(low, (124, 144, 172), (4, low_h - 6, low_w - 8, 2))
+        # Twin pale carved stone pillars + pointed arch cap
+        pygame.draw.rect(low, (82, 94, 118), (5, 14, 5, low_h - 18))
+        pygame.draw.rect(low, (82, 94, 118), (low_w - 10, 14, 5, low_h - 18))
+        pygame.draw.rect(low, (148, 168, 196), (6, 15, 2, low_h - 20))
+        pygame.draw.rect(low, (148, 168, 196), (low_w - 9, 15, 2, low_h - 20))
+        pygame.draw.polygon(
+            low,
+            (96, 112, 140),
+            [(4, 16), (low_w // 2, 2), (low_w - 4, 16), (low_w - 8, 18), (low_w // 2, 8), (8, 18)],
+        )
+        pygame.draw.polygon(low, (195, 224, 245), [(low_w // 2, 4), (low_w // 2 + 2, 8), (low_w // 2, 11), (low_w // 2 - 2, 8)])
+
+        # Inner glowing cyan-white portal aperture
+        pulse = int(round(math.sin(t * 4.5) * 1.0))
+        inner = pygame.Rect(10, 16, low_w - 20, low_h - 22)
+        pygame.draw.rect(low, (12, 54, 88, 220), inner)
+        pygame.draw.rect(low, (0, 216, 255, 235), inner, 1)
+        pygame.draw.ellipse(low, (95, 238, 255, 195), inner.inflate(-3, -4 + pulse))
+        pygame.draw.ellipse(low, (235, 252, 255, 230), inner.inflate(-8, -14))
+        # Subtle dark silhouette outline around stone base
+        pygame.draw.rect(low, (22, 28, 42), (2, low_h - 4, low_w - 4, 4), 1)
+
+        hi = pygame.transform.scale(low, (low_w * 2, low_h * 2))
+        screen.blit(hi, (sx - hi.get_width() // 2, by - hi.get_height()))
+
+        # Rising cyan-white pixel light motes
+        for i in range(6):
+            p = (t * 0.65 + i * 0.29) % 1.0
+            mx = sx + int(math.sin(t * 2.4 + i * 1.7) * 24)
+            my = by - 12 - int(p * 114)
+            col = (235, 252, 255) if i % 2 == 0 else (0, 216, 255)
+            pygame.draw.rect(screen, col, (mx - 1, my - 1, 3, 3))
+
+    def _draw_vergil_rift(self, screen, camera_x, camera_y, boss=None):
+        """
+        Yamato Dimensional Rift Portal (4F Throne Room -> Vergil Arena, and Return Rift):
+        - Sharp jagged vertical spatial tear in deep void-violet (#100C26 / #6A0DAD),
+          electric cyan (#00D8FF) and silver-white core (#EBFBFF), 1x -> 2x NEAREST.
+        - Grounded strictly at midbottom = self.rect.midbottom (0px floating/sinking).
+        - When dormant (Vergil already defeated), displays a calm silver-blue afterglow.
+        """
+        cx = self.rect.centerx
+        sx = int(round(cx - camera_x))
+        by = int(round(self.rect.bottom - camera_y))
+        sw, sh = screen.get_size()
+        if sx < -140 or sx > sw + 140 or by < -40 or by > sh + 180:
+            return
+
+        t = self.anim_timer
+        calm = bool(self.dormant)
+        pulse = 0.5 + 0.5 * math.sin(t * (2.6 if calm else 5.2))
+
+        low_w, low_h = 44, 68
+        low = pygame.Surface((low_w, low_h), pygame.SRCALPHA)
+        lcx = low_w // 2
+        lcy = low_h // 2 + 2
+
+        # Grounded stone-shard / dimensional anchor base strictly at bottom row (y = low_h - 1)
+        pygame.draw.ellipse(
+            low,
+            (18, 28, 56, 175) if calm else (22, 48, 86, 210),
+            (6, low_h - 6, low_w - 12, 6),
+        )
+        pygame.draw.line(
+            low,
+            (120, 175, 225, 190) if calm else (0, 216, 255, 235),
+            (10, low_h - 3),
+            (low_w - 10, low_h - 3),
+            1,
+        )
+
+        # Outer violet-indigo dimensional halo diamond
+        w_out = int((13 if calm else 16) + 2 * pulse)
+        h_out = 29
+        outer_pts = [
+            (lcx, lcy - h_out),
+            (lcx + w_out, lcy - 7),
+            (lcx + w_out - 3, lcy + 8),
+            (lcx, lcy + h_out - 2),
+            (lcx - w_out + 3, lcy + 8),
+            (lcx - w_out, lcy - 7),
+        ]
+        # Inner jagged Yamato rift tear
+        w_mid = max(6, w_out - 5)
+        mid_pts = [
+            (lcx + 1, lcy - h_out + 3),
+            (lcx + w_mid, lcy - 5),
+            (lcx + w_mid - 2, lcy + 7),
+            (lcx - 1, lcy + h_out - 5),
+            (lcx - w_mid + 2, lcy + 7),
+            (lcx - w_mid, lcy - 5),
+        ]
+        core_pts = [
+            (lcx, lcy - h_out + 8),
+            (lcx + max(3, w_mid - 4), lcy),
+            (lcx, lcy + h_out - 10),
+            (lcx - max(3, w_mid - 4), lcy),
+        ]
+
+        if calm:
+            pygame.draw.polygon(low, (26, 36, 68, 165), outer_pts)
+            pygame.draw.polygon(low, (98, 148, 215, 200), outer_pts, 1)
+            pygame.draw.polygon(low, (12, 16, 34, 235), mid_pts)
+            pygame.draw.polygon(low, (145, 208, 245, 215), mid_pts, 1)
+            pygame.draw.polygon(low, (215, 238, 255, 195), core_pts)
+        else:
+            pygame.draw.polygon(low, (78, 24, 152, 195), outer_pts)
+            pygame.draw.polygon(low, (0, 216, 255, 240), outer_pts, 1)
+            pygame.draw.polygon(low, (10, 10, 26, 245), mid_pts)
+            pygame.draw.polygon(low, (115, 235, 255, 245), mid_pts, 1)
+            pygame.draw.polygon(low, (235, 252, 255, 235), core_pts)
+            # Crisp diagonal Yamato slash-crack lines cutting across the tear
+            pygame.draw.line(low, (0, 216, 255, 225), (lcx - 14, lcy + 10), (lcx + 14, lcy - 12), 1)
+            pygame.draw.line(low, (165, 115, 255, 200), (lcx - 11, lcy - 14), (lcx + 12, lcy + 9), 1)
+
+        hi = pygame.transform.scale(low, (low_w * 2, low_h * 2))
+        screen.blit(hi, (sx - hi.get_width() // 2, by - hi.get_height()))
+
+        # Orbiting electric-cyan & silver pixel slash motes
+        n_motes = 4 if calm else 8
+        for i in range(n_motes):
+            ang = t * (1.8 if calm else 3.6) + i * (math.tau / n_motes)
+            mx = sx + int(math.cos(ang) * (24 + 8 * math.sin(t * 2.0 + i)))
+            my = by - 66 + int(math.sin(ang) * 46)
+            col = (180, 225, 255) if calm else ((235, 252, 255) if i % 3 == 0 else ((0, 216, 255) if i % 2 == 0 else (150, 95, 255)))
+            pygame.draw.rect(screen, col, (mx - 1, my - 1, 3, 3))
+
+    def draw_prompt(self, screen, camera_x, camera_y, font, boss=None, player_rect=None):
+        """
+        Render floating interaction prompt strictly in WORLD coordinates (subtracts camera_y
+        exactly once!) and ABOVE darkness overlays. Shares the exact same can_trigger()
+        predicate as pressing [E] so visibility and interaction are 100% single-source-of-truth.
+        """
+        if not self.unlocked:
+            return
+        if player_rect is not None:
+            in_range = self.can_trigger(player_rect, boss=boss)
+        else:
+            in_range = self.can_interact and not self.is_locked(boss)
+        if not in_range:
+            return
+
+        cx = self.rect.centerx
+        if self.trigger_mode == "hole_jump":
+            draw_floating_prompt_box(
+                screen,
+                cx,
+                self.rect.top - 18,
+                camera_x,
+                camera_y,
+                "[S + SPACE]",
+                font,
+                border_color=(255, 210, 90),
+                text_color=(255, 248, 220),
+            )
+            return
+
+        if self.hidden or self.trigger_mode != "interact":
+            return
+
+        if self.portal_style == "waygate":
+            draw_floating_prompt_box(
+                screen,
+                cx,
+                self.rect.top - 14,
+                camera_x,
+                camera_y,
+                "[E] ENTER",
+                font,
+                border_color=(200, 168, 107),
+                text_color=(250, 240, 216),
+            )
+            return
+
+        if self.portal_style == "waygate_return":
+            draw_floating_prompt_box(
+                screen,
+                cx,
+                self.rect.top - 14,
+                camera_x,
+                camera_y,
+                "[E] RETURN",
+                font,
+                border_color=(230, 46, 77),
+                text_color=(250, 236, 224),
+            )
+            return
+
+        if self.portal_style == "return_1f":
+            draw_floating_prompt_box(
+                screen,
+                cx,
+                self.rect.top - 14,
+                camera_x,
+                camera_y,
+                "[E] RETURN TO 1F",
+                font,
+                border_color=(0, 216, 255),
+                text_color=(238, 252, 255),
+            )
+            return
+
+        if self.portal_style == "vergil_rift":
+            draw_floating_prompt_box(
+                screen,
+                cx,
+                self.rect.top - 14,
+                camera_x,
+                camera_y,
+                "[E] ENTER",
+                font,
+                border_color=(0, 216, 255),
+                text_color=(238, 252, 255),
+            )
+            return
+
+        if self.portal_style == "vergil_return":
+            draw_floating_prompt_box(
+                screen,
+                cx,
+                self.rect.top - 14,
+                camera_x,
+                camera_y,
+                "[E] RETURN",
+                font,
+                border_color=(0, 216, 255),
+                text_color=(238, 252, 255),
+            )
+            return
+
+        reveal = min(1.0, self.unlock_anim_timer / 0.65)
+        if reveal >= 0.45:
+            prompt_y = min(self.rect.top, self.rect.bottom - 76) - 8
             draw_floating_prompt_box(
                 screen,
                 cx,
@@ -239,21 +479,6 @@ class MapTrigger:
                 col = (255, 86, 98) if i % 2 == 0 else (200, 32, 52)
                 sz = 3 if phase < 0.7 else 2
                 pygame.draw.rect(screen, col, (ex - sz // 2, ey - sz // 2, sz, sz))
-
-        # Floating minimal pixel prompt ([E] EXAMINE or [E] RETURN)
-        if self.trigger_mode == "interact" and self.can_interact and not locked:
-            prompt_text = "[E] RETURN" if is_return else "[E] EXAMINE"
-            draw_floating_prompt_box(
-                screen,
-                cx,
-                arch_top - 14,
-                camera_x,
-                camera_y,
-                prompt_text,
-                font,
-                border_color=(200, 168, 107) if not is_return else (230, 46, 77),
-                text_color=(248, 236, 210),
-            )
 
     def draw_debug(self, screen, camera_x, camera_y, boss=None):
         """Draw portal bounds in Debug Mode (dim gray when hidden/locked, bright green when unlocked)."""

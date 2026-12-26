@@ -33,6 +33,14 @@
     <property name="waygate" type="bool" value="true"/>
    </properties>
   </object>
+  <object id="55" name="Return to 1F" x="496" y="1232" width="72" height="128">
+   <properties>
+    <property name="return_1f" type="bool" value="true"/>
+    <property name="spawn_x" type="int" value="4088"/>
+    <property name="spawn_y" type="int" value="2704"/>
+    <property name="target" value="main_world.tmx"/>
+   </properties>
+  </object>
   <object id="5" x="0" y="1360" width="2900" height="240"/>
   <object id="10" x="3536" y="576" width="96" height="176"/>
   <object id="14" name="B1 Floor East" x="1900" y="576" width="1460" height="176"/>

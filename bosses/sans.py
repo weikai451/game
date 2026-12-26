@@ -1236,7 +1236,7 @@ class Sans(BaseBoss):
                     target_x=tx,
                     target_y=ty,
                     windup=0.34 + idx * 0.14,
-                    speed=590.0,
+                    speed=self._pspd(590.0),
                     duration=1.30,
                     cyan=(idx == 1),
                     damage=1,

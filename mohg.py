@@ -660,12 +660,14 @@ class Mohg(BaseBoss):
         self.title_card_active = False
         self.title_card_timer = 0.0
         self.title_card_style = "mohg"
-        self.intro_duration = 1.35
+        self.intro_duration = 2.10  # Unified 2.10s full-screen Title Card matching Vergil & Sans!
         self.intro_emerge_duration = 2.20
         self.intro_phase = "idle"
         self.intro_dialogue_requested = False
         self.intro_quick_retry = False
         self._intro_ignited = False
+        self._bgm_started_this_fight = False
+        self._title_impact_played = False
         self._emerge_particles = []
         self.demigod_felled_timer = 0.0
         self._death_alpha = 255.0
@@ -750,13 +752,15 @@ class Mohg(BaseBoss):
         self.title_card_active = False
         self.title_card_timer = 0.0
         self._intro_ignited = False
+        self._bgm_started_this_fight = False
+        self._title_impact_played = False
         self._emerge_particles = []
         self.pose = "EMERGE"
         self.face_target()
         get_audio().play_sfx("encounter")
 
     def on_intro_dialogue_done(self):
-        """Advance cleanly from pre-battle Dialogue into the MOHG, LORD OF BLOOD Title Card."""
+        """Advance cleanly from pre-battle Dialogue into unified Mohg Title Card + same-frame BGM."""
         if self.state != BossState.INTRO:
             return
         self.waiting_for_dialogue = False
@@ -765,12 +769,16 @@ class Mohg(BaseBoss):
         self.state_timer = 0.0
         self.title_card_active = True
         self.title_card_timer = 0.0
+        self._title_impact_played = False
         self.pose = "RAISE"
         self.glint_active = True
         get_audio().play_sfx("encounter")
+        if not self._bgm_started_this_fight:
+            self._bgm_started_this_fight = True
+            get_audio().play_bgm("bgm_mohg", loops=-1)
 
     def skip_intro_to_fight(self):
-        """Instant skip (used on retries via ESC) directly into active combat."""
+        """Instant skip (used on retries via ESC) directly into active combat + BGM."""
         self.dormant = False
         self.waiting_for_dialogue = False
         self.intro_dialogue_requested = False
@@ -783,6 +791,9 @@ class Mohg(BaseBoss):
         self.state = BossState.CHASE
         self.state_timer = 0.0
         self.pose = "IDLE"
+        if not self._bgm_started_this_fight:
+            self._bgm_started_this_fight = True
+            get_audio().play_bgm("bgm_mohg", loops=-1)
 
     def on_parried(self):
         """Reward Perfect Parry on Mohg's melee sweep or winged dive with a clean stagger window."""
@@ -995,9 +1006,13 @@ class Mohg(BaseBoss):
                 ])
             return
 
-        # Phase 3: "title_card" -> ease camera back out & begin combat
+        # Phase 3: "title_card" (2.10s unified full-screen Title Card) -> ease camera out & begin combat
         self.state_timer += dt
         self.title_card_timer = self.state_timer
+        if not self._title_impact_played and self.title_card_timer >= 0.72:
+            self._title_impact_played = True
+            self.pending_screen_shake = max(self.pending_screen_shake, 0.20)
+            get_audio().play_sfx("jce_shatter")
         tc_p = min(1.0, self.state_timer / max(0.1, self.intro_duration))
         self.intro_progress = 0.60 + 0.40 * tc_p
         self.pose = "RAISE"
@@ -1726,39 +1741,8 @@ class Mohg(BaseBoss):
             skip_surf = self._title_font_sub.render("[ESC] SKIP", False, (210, 180, 140))
             screen.blit(skip_surf, (WIDTH - skip_surf.get_width() - 28, HEIGHT - 44))
 
-        # 2. Intro Title Card ("MOHG, LORD OF BLOOD")
-        if self.title_card_active and self.state == BossState.INTRO:
-            p = min(1.0, self.title_card_timer / max(0.1, self.intro_duration))
-            alpha = 255
-            if p < 0.16:
-                alpha = int(255 * (p / 0.16))
-            elif p > 0.80:
-                alpha = int(255 * max(0.0, (1.0 - p) / 0.20))
-
-            strip_h = 148
-            sy = HEIGHT // 2 - strip_h // 2
-            strip = pygame.Surface((WIDTH, strip_h), pygame.SRCALPHA)
-            strip.fill((10, 4, 8, int(218 * (alpha / 255.0))))
-            screen.blit(strip, (0, sy))
-
-            gold = (200, 168, 107)
-            crimson = (225, 34, 58)
-            pygame.draw.line(screen, gold, (0, sy), (WIDTH, sy), 2)
-            pygame.draw.line(screen, gold, (0, sy + strip_h), (WIDTH, sy + strip_h), 2)
-            pygame.draw.line(screen, crimson, (120, sy + 6), (WIDTH - 120, sy + 6), 1)
-            pygame.draw.line(screen, crimson, (120, sy + strip_h - 6), (WIDTH - 120, sy + strip_h - 6), 1)
-
-            sub = self._title_font_sub.render("LORD OF BLOOD", False, gold)
-            main_t = self._title_font_big.render("MOHG, LORD OF BLOOD", False, (250, 238, 224))
-            shadow = self._title_font_big.render("MOHG, LORD OF BLOOD", False, (120, 14, 28))
-            alpha = _clamp_byte(alpha)
-            sub.set_alpha(alpha)
-            main_t.set_alpha(alpha)
-            shadow.set_alpha(alpha)
-            screen.blit(shadow, shadow.get_rect(center=(WIDTH // 2 + 3, HEIGHT // 2 - 12 + 3)))
-            screen.blit(main_t, main_t.get_rect(center=(WIDTH // 2, HEIGHT // 2 - 12)))
-            screen.blit(sub, sub.get_rect(center=(WIDTH // 2, HEIGHT // 2 + 34)))
-            return
+        # (Note: Mohg's full-screen 'Lord of Blood / Mohg' Title Card is rendered uniformly
+        # by hud.draw_boss_title_card in Main.py to match Sans and Vergil 1:1!)
 
         # 2. Latin Countdown / NIHIL! Callout
         if self.active_callout_timer > 0.0 and self.active_callout_text:

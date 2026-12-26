@@ -573,3 +573,126 @@ class TimedBannerManager:
         txt_s.set_alpha(alpha)
         pill.blit(txt_s, (16, 8))
         screen.blit(pill, (bx, by))
+
+
+# =============================================================================
+# Shared Full-Screen Pixel-Font Boss Title Card (Sans / Vergil / Mohg)
+# =============================================================================
+def draw_boss_title_card(screen, surf, style, tc_t, font_sub, font_main):
+    """
+    Unified programmatic Boss Title Card renderer (antialias=False Pixel Font):
+      - 'sans'  : 2.00s pure-white minimalist ('The weakest ?' / 'Sans')
+      - 'vergil': 2.10s abyssal navy + diagonal cyan-purple fissure ('The Alpha and the Omega' / 'VERGIL')
+      - 'mohg'  : 2.10s obsidian-crimson + horizontal crimson-gold blood-flame fissure ('Lord of Blood' / 'Mohg')
+    """
+    t = max(0.0, float(tc_t))
+    if style == "vergil":
+        if t < 0.35:
+            bg_alpha = int(255 * min(1.0, t / 0.28))
+        elif t > 1.75:
+            bg_alpha = int(255 * max(0.0, 1.0 - (t - 1.75) / 0.35))
+        else:
+            bg_alpha = 255
+
+        bg_alpha = max(0, min(255, bg_alpha))
+        surf.fill((8, 10, 18, bg_alpha))
+
+        slash_p = min(1.0, t / 0.25)
+        close_p = max(0.0, min(1.0, (t - 1.75) / 0.35))
+        line_alpha = max(0, min(255, int(bg_alpha * (1.0 - close_p * 0.85))))
+        x_start = int(WIDTH * (0.04 + 0.44 * close_p))
+        x_end = int(WIDTH * (0.04 + 0.92 * slash_p - 0.44 * close_p))
+        y_start = int(HEIGHT * 0.54 + 42)
+        y_end = int(HEIGHT * 0.46 - 42)
+        if x_end > x_start and line_alpha > 8:
+            pygame.draw.line(surf, (106, 13, 173, line_alpha), (x_start, y_start), (x_end, y_end), 9 if t < 0.35 else 5)
+            pygame.draw.line(surf, (0, 216, 255, line_alpha), (x_start, y_start), (x_end, y_end), 5 if t < 0.35 else 2)
+            if t < 0.38:
+                pygame.draw.line(surf, (235, 252, 255, line_alpha), (x_start, y_start), (x_end, y_end), 2)
+
+        if t >= 0.35:
+            sub_a = max(0, min(bg_alpha, int(255 * min(1.0, (t - 0.35) / 0.22))))
+            sub_surf = font_sub.render("The Alpha and the Omega", False, (160, 200, 255))
+            sub_surf.set_alpha(sub_a)
+            surf.blit(sub_surf, sub_surf.get_rect(center=(WIDTH // 2, HEIGHT // 2 - 70)))
+
+        if t >= 0.72:
+            main_a = max(0, min(bg_alpha, int(255 * min(1.0, (t - 0.72) / 0.12))))
+            shadow_surf = font_main.render("VERGIL", False, (0, 216, 255))
+            shadow_surf.set_alpha(int(main_a * 0.85))
+            main_surf = font_main.render("VERGIL", False, (255, 255, 255))
+            main_surf.set_alpha(main_a)
+            surf.blit(shadow_surf, shadow_surf.get_rect(center=(WIDTH // 2 + 4, HEIGHT // 2 + 39)))
+            surf.blit(main_surf, main_surf.get_rect(center=(WIDTH // 2, HEIGHT // 2 + 35)))
+
+        screen.blit(surf, (0, 0))
+        return
+
+    if style == "mohg":
+        if t < 0.35:
+            bg_alpha = int(255 * min(1.0, t / 0.28))
+        elif t > 1.75:
+            bg_alpha = int(255 * max(0.0, 1.0 - (t - 1.75) / 0.35))
+        else:
+            bg_alpha = 255
+
+        bg_alpha = max(0, min(255, bg_alpha))
+        surf.fill((10, 4, 8, bg_alpha))
+
+        # Crimson & Antique-Gold horizontal Blood-Flame Fissure Line (matching Vergil's pacing)
+        slash_p = min(1.0, t / 0.25)
+        close_p = max(0.0, min(1.0, (t - 1.75) / 0.35))
+        line_alpha = max(0, min(255, int(bg_alpha * (1.0 - close_p * 0.85))))
+        x_start = int(WIDTH * (0.06 + 0.42 * close_p))
+        x_end = int(WIDTH * (0.06 + 0.88 * slash_p - 0.42 * close_p))
+        y_mid = HEIGHT // 2 - 14
+        if x_end > x_start and line_alpha > 8:
+            # Outer crimson bloodflame aura + antique gold accent rule
+            pygame.draw.line(surf, (140, 14, 30, line_alpha), (x_start, y_mid), (x_end, y_mid), 9 if t < 0.35 else 5)
+            pygame.draw.line(surf, (230, 46, 77, line_alpha), (x_start, y_mid), (x_end, y_mid), 5 if t < 0.35 else 2)
+            pygame.draw.line(surf, (200, 168, 107, line_alpha), (x_start + 24, y_mid - 6), (max(x_start + 24, x_end - 24), y_mid - 6), 1)
+            pygame.draw.line(surf, (200, 168, 107, line_alpha), (x_start + 24, y_mid + 6), (max(x_start + 24, x_end - 24), y_mid + 6), 1)
+            if t < 0.38:
+                pygame.draw.line(surf, (255, 224, 175, line_alpha), (x_start, y_mid), (x_end, y_mid), 2)
+
+        # Top Subtitle: 'Lord of Blood' (#C8A86B Antique Gold)
+        if t >= 0.35:
+            sub_a = max(0, min(bg_alpha, int(255 * min(1.0, (t - 0.35) / 0.22))))
+            sub_surf = font_sub.render("Lord of Blood", False, (200, 168, 107))
+            sub_surf.set_alpha(sub_a)
+            surf.blit(sub_surf, sub_surf.get_rect(center=(WIDTH // 2, HEIGHT // 2 - 70)))
+
+        # Bottom Main Title: 'Mohg' (#FFF5EB with #E62E4D crimson pixel shadow)
+        if t >= 0.72:
+            main_a = max(0, min(bg_alpha, int(255 * min(1.0, (t - 0.72) / 0.12))))
+            shadow_surf = font_main.render("Mohg", False, (230, 46, 77))
+            shadow_surf.set_alpha(int(main_a * 0.90))
+            main_surf = font_main.render("Mohg", False, (255, 245, 235))
+            main_surf.set_alpha(main_a)
+            surf.blit(shadow_surf, shadow_surf.get_rect(center=(WIDTH // 2 + 4, HEIGHT // 2 + 39)))
+            surf.blit(main_surf, main_surf.get_rect(center=(WIDTH // 2, HEIGHT // 2 + 35)))
+
+        screen.blit(surf, (0, 0))
+        return
+
+    # Default: Sans Pure-White Minimalist Title Card ('The weakest ?' / 'Sans')
+    if t < 0.25:
+        bg_alpha = int(255 * (t / 0.25))
+    elif t > 1.70:
+        bg_alpha = int(255 * max(0.0, 1.0 - (t - 1.70) / 0.30))
+    else:
+        bg_alpha = 255
+
+    bg_alpha = max(0, min(255, bg_alpha))
+    surf.fill((255, 255, 255, bg_alpha))
+    if t >= 0.25:
+        sub_a = min(bg_alpha, max(0, min(255, int(255 * min(1.0, (t - 0.25) / 0.15)))))
+        sub_surf = font_sub.render("The weakest ?", False, (0, 0, 0))
+        sub_surf.set_alpha(sub_a)
+        surf.blit(sub_surf, sub_surf.get_rect(center=(WIDTH // 2, HEIGHT // 2 - 65)))
+    if t >= 0.60:
+        main_a = min(bg_alpha, max(0, min(255, int(255 * min(1.0, (t - 0.60) / 0.10)))))
+        main_surf = font_main.render("Sans", False, (0, 0, 0))
+        main_surf.set_alpha(main_a)
+        surf.blit(main_surf, main_surf.get_rect(center=(WIDTH // 2, HEIGHT // 2 + 30)))
+    screen.blit(surf, (0, 0))

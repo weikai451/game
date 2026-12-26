@@ -122,7 +122,7 @@ def format_area_label(map_path: str) -> str:
         return "MAIN WORLD"
     if "sans_arena" in name:
         return "JUDGEMENT"
-    if "boss1" in name:
+    if "boss1" in name or "vergil" in name:
         return "VERGIL"
     if "basement" in name:
         return "SEWER"
@@ -175,6 +175,26 @@ def load_slot(slot_id: int) -> Tuple[str, Optional[Dict[str, Any]]]:
             world["tutorial_completed"] = bool(world["tutorial_state"].get("tutorial_completed", False))
         if "mohg_intro_seen" not in world:
             world["mohg_intro_seen"] = False
+
+        # Backward-compatible migration for 4F Throne Room key progression
+        # ('none' -> 'unknown' from Rift Enforcer -> 'throne_key' at Mohg Blood Altar)
+        bd = world.get("boss_defeated") if isinstance(world.get("boss_defeated"), dict) else {}
+        vergil_def = bool(bd.get("vergil", False))
+        mohg_def = bool(world.get("mohg_defeated", False) or bd.get("mohg", False))
+        mini_def = bool(world.get("miniboss_defeated", False))
+        valid_states = ("none", "unknown", "throne_key")
+        raw_key = world.get("throne_key_state")
+        if raw_key not in valid_states:
+            if vergil_def:
+                world["throne_key_state"] = "throne_key"
+            elif bool(world.get("has_throne_key", False)):
+                world["throne_key_state"] = "throne_key" if mohg_def else "unknown"
+            elif mini_def:
+                world["throne_key_state"] = "unknown"
+            else:
+                world["throne_key_state"] = "none"
+        if "throne_room_unlocked" not in world:
+            world["throne_room_unlocked"] = bool(vergil_def)
     return STATUS_VALID, data
 
 

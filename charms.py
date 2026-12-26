@@ -297,6 +297,100 @@ def draw_charm_icon(surface, charm_id, rect, locked=False, elapsed=0.0):
 
 
 # ----------------------------------------------------------------------
+# Independent Key Item Pixel Icons & World Pickup (Does NOT use Charm Slots!)
+# ----------------------------------------------------------------------
+def draw_key_icon(surface, key_state, rect, elapsed=0.0):
+    """
+    Draw crisp pixel-art key icon for 'unknown' (??? KEY) or 'throne_key' (THRONE KEY).
+    Strictly integer pixel rects/polygons with zero anti-aliasing.
+    """
+    cx, cy = rect.centerx, rect.centery
+    size = min(rect.width, rect.height)
+    s = max(2, size // 12)
+    pulse = 0.84 + 0.16 * math.sin(elapsed * 4.8)
+
+    if key_state == "throne_key":
+        # Radiant antique-gold & electric-cyan royal Throne Key
+        gold = (int(228 * pulse), int(188 * pulse), int(102 * pulse))
+        hi = (255, 242, 198)
+        cyan = (0, int(216 * pulse), 255)
+        dark = (58, 40, 18)
+        # Ornate diamond bow (left)
+        bow = [(cx - s * 5, cy), (cx - s * 3, cy - s * 3), (cx - s, cy), (cx - s * 3, cy + s * 3)]
+        pygame.draw.polygon(surface, gold, bow)
+        pygame.draw.polygon(surface, dark, bow, 1)
+        pygame.draw.rect(surface, cyan, (cx - s * 4, cy - s, s * 2, s * 2))
+        pygame.draw.rect(surface, (235, 252, 255), (cx - s * 3 - s // 2, cy - s // 2, max(2, s), max(2, s)))
+        # Shaft & twin royal teeth (right)
+        pygame.draw.rect(surface, gold, (cx - s, cy - s // 2, s * 6, max(2, s)))
+        pygame.draw.rect(surface, hi, (cx - s, cy - s // 2, s * 6, max(1, s // 2)))
+        pygame.draw.rect(surface, gold, (cx + s * 2, cy + s // 2, max(2, s), s * 2))
+        pygame.draw.rect(surface, gold, (cx + s * 4, cy + s // 2, max(2, s), s * 3))
+        pygame.draw.rect(surface, cyan, (cx + s * 4, cy + s * 2, max(2, s), max(2, s)))
+        return
+
+    # 'unknown' (??? KEY): weathered dim silver key with crimson fracture
+    metal = (146, 152, 170)
+    shade = (84, 88, 106)
+    crack = (int(230 * pulse), 46, 77)
+    bow = [(cx - s * 5, cy), (cx - s * 3, cy - s * 3), (cx - s, cy), (cx - s * 3, cy + s * 3)]
+    pygame.draw.polygon(surface, metal, bow)
+    pygame.draw.polygon(surface, shade, bow, 2)
+    pygame.draw.rect(surface, (28, 22, 34), (cx - s * 4, cy - s, s * 2, s * 2))
+    # Shaft & single jagged tooth
+    pygame.draw.rect(surface, metal, (cx - s, cy - s // 2, s * 6, max(2, s)))
+    pygame.draw.rect(surface, shade, (cx - s, cy, s * 6, max(1, s // 2)))
+    pygame.draw.rect(surface, metal, (cx + s * 3, cy + s // 2, max(2, s), s * 2))
+    # Glowing crimson rift crack across key bow & shaft
+    pygame.draw.line(surface, crack, (cx - s * 4, cy - s * 2), (cx - s * 2, cy + s * 2), max(2, s // 2))
+    pygame.draw.rect(surface, crack, (cx + s, cy - s // 2, max(2, s // 2), max(2, s)))
+
+
+class KeyItemDrop(pygame.sprite.Sprite):
+    """Floating glowing world drop for independent key items (e.g. Rift Enforcer -> ??? KEY)."""
+
+    def __init__(self, key_state, pos_x, ground_y):
+        super().__init__()
+        self.key_state = str(key_state)
+        self.base_x = float(pos_x)
+        self.base_y = float(ground_y) - 34.0
+        self.pos_x = self.base_x
+        self.pos_y = self.base_y
+        self.elapsed = 0.0
+        self.pickup_rect = pygame.Rect(0, 0, 56, 68)
+        self.pickup_rect.center = (int(round(self.pos_x)), int(round(self.pos_y)))
+        self.collected = False
+
+    def update(self, dt):
+        self.elapsed += dt
+        self.pos_y = self.base_y + math.sin(self.elapsed * 4.0) * 6.5
+        self.pickup_rect.center = (int(round(self.pos_x)), int(round(self.pos_y)))
+
+    def can_pickup(self, player):
+        if self.collected or player is None or not player.alive():
+            return False
+        p_rect = getattr(player, "collision_rect", player.rect)
+        return self.pickup_rect.colliderect(p_rect)
+
+    def draw(self, surface, camera_x, camera_y):
+        if self.collected:
+            return
+        sx = int(round(self.pos_x - camera_x))
+        sy = int(round(self.pos_y - camera_y))
+        pulse = 0.5 + 0.5 * math.sin(self.elapsed * 5.2)
+        accent = (230, 46, 77) if self.key_state == "unknown" else (228, 188, 102)
+        glow_r = int(24 + 8 * pulse)
+        glow = pygame.Surface((glow_r * 2 + 4, glow_r * 2 + 4), pygame.SRCALPHA)
+        pygame.draw.circle(glow, (*accent, int(62 + 46 * pulse)), (glow_r + 2, glow_r + 2), glow_r)
+        pygame.draw.circle(glow, (255, 240, 240, int(68 + 42 * pulse)), (glow_r + 2, glow_r + 2), max(6, glow_r // 2), 2)
+        surface.blit(glow, (sx - glow_r - 2, sy - glow_r - 2))
+
+        icon_rect = pygame.Rect(0, 0, 34, 34)
+        icon_rect.center = (sx, sy)
+        draw_key_icon(surface, self.key_state, icon_rect, elapsed=self.elapsed)
+
+
+# ----------------------------------------------------------------------
 # World Drop Entity (glowing bobbing pixel charm on Boss death spot)
 # ----------------------------------------------------------------------
 class CharmDrop(pygame.sprite.Sprite):
@@ -405,7 +499,7 @@ class CharmSlashWaveVFX(pygame.sprite.Sprite):
         sx = int(round(self.pos_x - camera_x))
         sy = int(round(self.pos_y - camera_y))
         fade = max(0.0, 1.0 - max(0.0, (self.timer - self.duration * 0.65) / (self.duration * 0.35)))
-        alpha = int(255 * fade)
+        alpha = max(0, min(255, int(255 * fade)))
 
         surf = pygame.Surface((56, 76), pygame.SRCALPHA)
         # Crescent slash wave (mirrored by facing direction)

@@ -106,6 +106,7 @@ class Vergil(BaseBoss):
         self.title_card_active = False
         self.title_card_timer = 0.0
         self.title_card_style = "vergil"
+        self._bgm_started_this_fight = False
         self.state = BossState.INTRO
 
         self.animation_speed = {
@@ -178,8 +179,8 @@ class Vergil(BaseBoss):
             val = min(self.arena_floor_y - bottom_pad, val)
         return val
 
-    def start_throne_wait(self):
-        """Stand calmly atop the 4F Throne Dais facing the entrance until player steps inside."""
+    def start_throne_wait(self, face_left=True):
+        """Stand calmly waiting in the arena until the player crosses the encounter trigger."""
         self.waiting_for_dialogue = True
         self.invincible = True
         self.clear_owned_attacks()
@@ -188,14 +189,16 @@ class Vergil(BaseBoss):
         self.intro_progress = 0.0
         self.title_card_active = False
         self.title_card_timer = 0.0
-        self.flip = False  # Face right toward the 4F Throne Room entrance (x=1056)
+        self._bgm_started_this_fight = False
+        self.flip = bool(face_left)
         self.animator.play("idle", force_reset=True)
         self.sync_boxes()
 
     def begin_intro_cutscene(self):
-        """Transition from waiting atop the throne into the full Vergil Intro + Title Card."""
+        """Transition from waiting into the full Vergil Intro + Title Card + same-frame BGM."""
         self.waiting_for_dialogue = False
         self.invincible = False
+        self._bgm_started_this_fight = False
         self.change_state(BossState.INTRO)
 
     def change_state(self, new_state, cooldown_duration=0.55):
@@ -436,7 +439,7 @@ class Vergil(BaseBoss):
         )
         self.register_vfx(slash_vfx, vfx_group)
 
-    def _update_attack_1(self, dt, active_hitboxes, vfx_group):
+    def _update_attack_1(self, dt, active_hitboxes, vfx_group, map_width=1600):
         windup_end = 0.32
         slash2_time = 0.50
         active_end = 0.68
@@ -452,7 +455,7 @@ class Vergil(BaseBoss):
             if self.combo_step == 0:
                 self.combo_step = 1
                 self.face_target()
-                self.pos_x += self.facing_dir * 18.0
+                self.pos_x = self._clamp_x(self.pos_x + self.facing_dir * 18.0, map_width, margin=36.0)
                 self.animator.current_frames = 1.0
                 self._spawn_melee_slash(
                     active_hitboxes,
@@ -470,7 +473,7 @@ class Vergil(BaseBoss):
                 self.combo_step = 2
                 self._clear_melee_hitbox()
                 self.face_target()
-                self.pos_x += self.facing_dir * 24.0
+                self.pos_x = self._clamp_x(self.pos_x + self.facing_dir * 24.0, map_width, margin=36.0)
                 self.animator.current_frames = 2.0
                 self._spawn_melee_slash(
                     active_hitboxes,
@@ -681,7 +684,7 @@ class Vergil(BaseBoss):
                 if self.on_ground:
                     self.velocity_y = -520.0
                     self.on_ground = False
-                self.pos_x += self.facing_dir * 28.0
+                self.pos_x = self._clamp_x(self.pos_x + self.facing_dir * 28.0, map_width, margin=36.0)
                 self.animator.current_frames = 2.0
                 self._spawn_melee_slash(
                     active_hitboxes,
@@ -708,7 +711,7 @@ class Vergil(BaseBoss):
             self.skill_cooldowns[BossState.ATTACK_4] = self._cd(3.2 * (0.75 if self.phase >= 3 else 1.0))
             self.change_state(BossState.COOLDOWN, cooldown_duration=0.60)
 
-    def _update_attack_5_single_judgement_cut(self, active_hitboxes, vfx_group):
+    def _update_attack_5_single_judgement_cut(self, active_hitboxes, vfx_group, map_width=1600):
         """
         Attack B — Single Judgement Cut (Phase 1 & 2: 1 sphere; Phase 3: 3 consecutive rapid spheres!):
         Quick Yamato draw/sheathe spawning blue-violet spatial slash spheres directly at the player.
@@ -742,7 +745,7 @@ class Vergil(BaseBoss):
                     if (self.target and self.target.alive())
                     else self.pos_y - 45.0
                 )
-                tx = self._clamp_x(tx, 6400, margin=48.0)
+                tx = self._clamp_x(tx, map_width, margin=48.0)
                 ty = self._clamp_y(ty, top_pad=48.0, bottom_pad=40.0)
                 vfx = SingleJudgementCutVFX(
                     x=tx,
@@ -760,7 +763,7 @@ class Vergil(BaseBoss):
             self.skill_cooldowns[BossState.ATTACK_5] = self._cd(3.4 * (0.76 if self.phase >= 3 else 1.0))
             self.change_state(BossState.COOLDOWN, cooldown_duration=0.60)
 
-    def _update_attack_6_summoned_swords(self, active_hitboxes, vfx_group):
+    def _update_attack_6_summoned_swords(self, active_hitboxes, vfx_group, map_width=1600):
         """
         Attack C — Summoned Swords (Mirage Blades):
         Summons 4 glowing cyan Mirage Blades beside Vergil / above the player that fire sequentially.
@@ -797,7 +800,7 @@ class Vergil(BaseBoss):
                     (tx + f_dir * 40.0, ty - 175.0),
                 ]
                 for i, (sx, sy) in enumerate(spawns):
-                    sx = self._clamp_x(sx, 6400, margin=32.0)
+                    sx = self._clamp_x(sx, map_width, margin=32.0)
                     sy = self._clamp_y(sy, top_pad=32.0, bottom_pad=42.0)
                     sword = SummonedSwordVFX(
                         x=sx,
@@ -1081,6 +1084,7 @@ class Vergil(BaseBoss):
             return
 
         self.apply_physics_and_collisions(dt, old_x, map_width)
+        self.pos_x = self._clamp_x(self.pos_x, map_width, margin=36.0)
         anim_name = "Run" if (t >= 2.75 and t < 3.90) else "idle"
         self.image = self.animator.update_get_image(
             self.animation_speed.get(anim_name, 0.085) * (0.60 if anim_name == "Run" else 0.45),
@@ -1174,6 +1178,7 @@ class Vergil(BaseBoss):
         self.trick_ripples.clear()
         self.title_card_active = False
         self.title_card_timer = 0.0
+        self._bgm_started_this_fight = False
         self._death_alpha = 255.0
         self._death_rift_scale = 0.0
         self._sheathe_glint_timer = 0.0
@@ -1327,10 +1332,14 @@ class Vergil(BaseBoss):
                 get_audio().play_sfx("sheathe")
             elif self.combo_step == 2 and self.state_timer >= cutscene_end:
                 # Launch Vergil Dimension-Slash Title Card ('The Alpha and the Omega' / 'VERGIL')
+                # AND trigger vergil_theme BGM one-shot on this exact reveal frame (matches Sans & Mohg!)
                 self.combo_step = 3
                 self.title_card_active = True
                 self.title_card_timer = 0.0
                 get_audio().play_sfx("yamato_slash")
+                if not self._bgm_started_this_fight:
+                    self._bgm_started_this_fight = True
+                    get_audio().play_bgm("vergil_theme", volume=0.40, loops=-1)
             elif self.combo_step == 3 and self.state_timer >= cutscene_end + 0.72:
                 # Yamato click SFX + subtle camera shake as huge 'VERGIL' reveals!
                 self.combo_step = 4
@@ -1378,7 +1387,7 @@ class Vergil(BaseBoss):
             self.decide_next_action(distance)
 
         elif self.state == BossState.ATTACK_1:
-            self._update_attack_1(dt, active_hitboxes, vfx_group)
+            self._update_attack_1(dt, active_hitboxes, vfx_group, map_width)
 
         elif self.state == BossState.ATTACK_2:
             self._update_attack_2(dt, active_hitboxes, vfx_group, map_width)
@@ -1390,10 +1399,10 @@ class Vergil(BaseBoss):
             self._update_attack_4_rising_slash(dt, active_hitboxes, vfx_group, map_width)
 
         elif self.state == BossState.ATTACK_5:
-            self._update_attack_5_single_judgement_cut(active_hitboxes, vfx_group)
+            self._update_attack_5_single_judgement_cut(active_hitboxes, vfx_group, map_width)
 
         elif self.state == BossState.ATTACK_6:
-            self._update_attack_6_summoned_swords(active_hitboxes, vfx_group)
+            self._update_attack_6_summoned_swords(active_hitboxes, vfx_group, map_width)
 
         elif self.state == BossState.ATTACK_7:
             self._update_attack_7_rapid_trick_slash(dt, active_hitboxes, vfx_group, map_width)

@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<map version="1.10" tiledversion="1.12.2" orientation="orthogonal" renderorder="right-down" width="100" height="48" tilewidth="16" tileheight="16" infinite="0" nextlayerid="5" nextobjectid="10">
+ <objectgroup id="2" name="Collisions">
+  <!-- Solid Left & Right Dimensional Monolith Walls (1600 x 768 arena; walkable span x=112..1488) -->
+  <object id="1" x="0" y="0" width="112" height="768"/>
+  <object id="2" x="1488" y="0" width="112" height="768"/>
+
+  <!-- Continuous Flat Dimensional Slate Floor (y = 656) -->
+  <object id="3" x="0" y="656" width="1600" height="112"/>
+
+  <!-- Return Rift Portal on Left Edge (usable before fight & after Vergil defeated) -->
+  <object id="4" name="Return Rift" x="120" y="512" width="84" height="144">
+   <properties>
+    <property name="spawn_x" type="int" value="848"/>
+    <property name="spawn_y" type="int" value="624"/>
+    <property name="target" value="main_world.tmx"/>
+    <property name="vergil_return" type="bool" value="true"/>
+   </properties>
+  </object>
+ </objectgroup>
+</map>
