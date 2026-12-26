@@ -5,6 +5,7 @@ from Settings import get_pixel_font
 from VFX import BaseVFX, Hitbox, draw_floating_prompt_box
 from enemies import Slimer
 from audio_manager import get_audio
+from world_objects import Zone
 
 _TUTORIAL_SPRITE_CACHE = {}
 
@@ -437,6 +438,50 @@ class TestHazardSpikes:
             )
 
 
+class TutorialBreakWall(Zone):
+    """
+    Zone 7 stone wall standing exactly where Gate 5 is:
+    - locked while Gate 5 is closed (attacks do nothing, the red gate is drawn over it)
+    - once Gate 5 opens, a prompt tells the player to attack it until it shatters
+    Collision, hits and debris reuse the normal 'breakable' zone logic in Main.py.
+    """
+
+    HITS = 3
+
+    def __init__(self, rect, draw_gate):
+        super().__init__(
+            {
+                "zone": "breakable",
+                "rect": rect,
+                "flag": "",
+                "requires": "",
+                "locked_text": "",
+                "text": "",
+                "name": "Tutorial Wall",
+                "hits": self.HITS,
+            },
+            zone_key="tutorial.tmx:break_wall",
+        )
+        self.locked = True
+        self._draw_gate = draw_gate
+
+    def draw(self, screen, camera_x, camera_y, font):
+        super().draw(screen, camera_x, camera_y, font)
+        if self.locked:
+            self._draw_gate(screen, camera_x, camera_y)
+        elif not self.opened:
+            draw_floating_prompt_box(
+                screen,
+                self.rect.centerx,
+                self.rect.top - 10,
+                camera_x,
+                camera_y,
+                f"[Left Click] Attack the Wall! ({self.max_hits - self.hits_left}/{self.max_hits})",
+                font,
+                border_color=(255, 215, 90),
+            )
+
+
 class GuidedTutorialManager:
     """
     Comprehensive 7-Zone Progressive Tutorial Level (4864 x 768):
@@ -446,7 +491,7 @@ class GuidedTutorialManager:
     - Zone 4 (1760..2120): Aerial [S + Left Click] Downward Pogo x2 across Pit
     - Zone 5 (2120..2860): [Hold RMB] Guard & Tap Perfect Parry vs Parry Turret -> Gate 3
     - Zone 6 (2860..3480): Retractable Test Spikes + [R] Drink Flask -> Gate 4
-    - Zone 7 (3480..4864): Dual Slimer Combat -> Gate 5 -> Checkpoint [E] Refill -> Indie Cross Rift!
+    - Zone 7 (3480..4864): Dual Slimer Combat -> Gate 5 -> Breakable Wall -> Checkpoint [E] Refill -> Indie Cross Rift!
     """
 
     def __init__(self, game):
@@ -495,6 +540,14 @@ class GuidedTutorialManager:
         self.gate4_open = False
         self.gate5_rect = pygame.Rect(4180, 344, 28, 200)
         self.gate5_open = False
+        # Breakable wall behind Gate 5 (Main._build_zones adds it to game.zones)
+        self.break_wall = TutorialBreakWall(
+            self.gate5_rect,
+            lambda surface, cam_x, cam_y: self._draw_gate(
+                surface, self.gate5_rect, "DEFEAT 2 SLIMERS", cam_x, cam_y
+            ),
+        )
+        self._wall_broken_shown = False
 
         for g in (self.gate1_rect, self.gate2_rect, self.gate3_rect, self.gate4_rect, self.gate5_rect):
             self.game.game_map.collisions.append(g)
@@ -508,8 +561,12 @@ class GuidedTutorialManager:
         self.game.boss = self.turret
 
     def _open_gate(self, gate_rect, status_msg):
-        if gate_rect in self.game.game_map.collisions:
-            self.game.game_map.collisions.remove(gate_rect)
+        # Compare with 'is': the breakable wall has an equal rect at the same spot
+        walls = self.game.game_map.collisions
+        for i, rect in enumerate(walls):
+            if rect is gate_rect:
+                del walls[i]
+                break
         get_audio().play_sfx("level_clear")
         self.game.player.status_text = status_msg
         self.game.player.status_timer = 1.4
@@ -564,10 +621,15 @@ class GuidedTutorialManager:
                 self._open_gate(self.gate4_rect, "FLASK HEAL COMPLETE! ENTER FINAL TRIAL >>")
         self._last_flask_count = cur_flasks
 
-        # Zone 7: Both Slimers defeated -> Gate 5 (unlocks Checkpoint & Rift Altar)
+        # Zone 7: Both Slimers defeated -> Gate 5 opens -> the wall behind it can be broken
         if not self.gate5_open and not self.slimer_1.alive() and not self.slimer_2.alive():
             self.gate5_open = True
-            self._open_gate(self.gate5_rect, "TRIAL COMPLETE! REST AT SHRINE [E] & ADVANCE >>")
+            self.break_wall.locked = False
+            self._open_gate(self.gate5_rect, "TRIAL COMPLETE! ATTACK THE WALL TO BREAK IT >>")
+        if self.break_wall.opened and not self._wall_broken_shown:
+            self._wall_broken_shown = True
+            player.status_text = "WALL BROKEN! REST AT SHRINE [E] & ADVANCE >>"
+            player.status_timer = 1.4
 
     def get_current_stage_info(self, player_x):
         if player_x < 620:
@@ -613,6 +675,13 @@ class GuidedTutorialManager:
                 self.gate4_open,
             )
         if player_x < 4200:
+            if self.gate5_open and not self.break_wall.opened:
+                return (
+                    "ZONE 7 / 7 : BREAKABLE WALL",
+                    "Press [Left Click] to Attack the Wall Until It Shatters!",
+                    "Some walls can be destroyed. Break this one to reach the Checkpoint Shrine.",
+                    False,
+                )
             return (
                 "ZONE 7 / 7 : FINAL COMBAT TRIAL (2 SLIMERS)",
                 "Defeat Both Slimers Using Slash, Pogo, Dash, Perfect Parry & Flasks!",
@@ -625,6 +694,15 @@ class GuidedTutorialManager:
             "Rest at the Checkpoint, then step onto the Dimensional Altar to begin your journey.",
             True,
         )
+
+    def _draw_gate(self, surface, gate_rect, label, camera_x, camera_y):
+        gr = gate_rect.move(-camera_x, -camera_y)
+        glow = pygame.Surface((gr.width, gr.height), pygame.SRCALPHA)
+        glow.fill((255, 75, 85, 130))
+        surface.blit(glow, gr.topleft)
+        pygame.draw.rect(surface, (255, 130, 135), gr, 2)
+        t_surf = self.font.render(label, False, (255, 220, 220))
+        surface.blit(t_surf, t_surf.get_rect(center=(gr.centerx, gr.top - 12)))
 
     def draw_world_elements(self, surface, camera_x, camera_y):
         # 1. Pixel Signposts across all 7 Zones (antialias=False)
@@ -665,22 +743,15 @@ class GuidedTutorialManager:
                     surface, (255, 190, 195), [(sx + 3, sy), (sx + 8, sy - 11), (sx + 13, sy)], 1
                 )
 
-        # 4. 5 Sequential Energy Gates
+        # 4. Sequential Energy Gates (Gate 5 is drawn by break_wall, on top of the stone)
         for gate_rect, is_open, lbl_txt in (
             (self.gate1_rect, self.gate1_open, "TOUCH CRYSTAL"),
             (self.gate2_rect, self.gate2_open, "BREAK DUMMY"),
             (self.gate3_rect, self.gate3_open, "PARRY x2"),
             (self.gate4_rect, self.gate4_open, "DRINK FLASK [R]"),
-            (self.gate5_rect, self.gate5_open, "DEFEAT 2 SLIMERS"),
         ):
             if not is_open:
-                gr = gate_rect.move(-camera_x, -camera_y)
-                glow = pygame.Surface((gr.width, gr.height), pygame.SRCALPHA)
-                glow.fill((255, 75, 85, 130))
-                surface.blit(glow, gr.topleft)
-                pygame.draw.rect(surface, (255, 130, 135), gr, 2)
-                t_surf = self.font.render(lbl_txt, False, (255, 220, 220))
-                surface.blit(t_surf, t_surf.get_rect(center=(gr.centerx, gr.top - 12)))
+                self._draw_gate(surface, gate_rect, lbl_txt, camera_x, camera_y)
 
         # 5. Target UI overlays (Note: Zone 7 end rift trigger at x>=4620 is strictly INVISIBLE
         # so the sudden mid-air Dimensional Cross-Star Rift ambush feels completely unexpected!)

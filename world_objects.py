@@ -186,6 +186,7 @@ class Zone:
         self.max_hits = data.get("hits", 3)    # 可破壞牆 / 水晶礦要打幾下
         self.coins = data.get("coins", 6)      # 水晶礦打碎掉幾枚金幣
         self.hits_left = self.max_hits
+        self.locked = False                # 可破壞牆：True＝現在還打不壞（教學關最後的牆）
         self.shake_timer = 0.0
         self.debris = []                   # 碎石 [x, y, vx, vy, size]
         self.debris_timer = 0.0

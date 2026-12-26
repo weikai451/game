@@ -1268,6 +1268,8 @@ class Game:
                 continue
             zone_key = f"{self.map_name()}:{data['id']}"
             zones.append(Zone(data, zone_key, opened=zone_key in self.opened_doors))
+        if self.tutorial_manager is not None:      # 教學關最後的可破壞牆（位置跟 Gate 5 一樣）
+            zones.append(self.tutorial_manager.break_wall)
         return zones
 
     def _update_zone_walls(self):
@@ -1311,7 +1313,7 @@ class Game:
 
     def _hit_breakable_walls(self):
         """玩家的攻擊判定框打到可破壞牆：扣一下，打碎就打開路。"""
-        walls = [z for z in self.zones if z.kind in ("breakable", "crystal") and not z.opened]
+        walls = [z for z in self.zones if z.kind in ("breakable", "crystal") and not z.opened and not z.locked]
         if not walls:
             return
         for hb in self.active_hitboxes:
