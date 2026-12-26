@@ -138,8 +138,8 @@ def test_2_vergil_three_difficulties_bgm_bounds_drop_and_reentry(game):
     game.audio.play_bgm = spy_play_bgm
     try:
         expected_phases = {
-            "normal": (2,),
-            "hard": (1, 2),
+            "normal": (1, 2),
+            "hard": (1, 2, 3),
             "hell": (1, 2, 3),
         }
         for diff_id, exp_phases in expected_phases.items():
@@ -230,6 +230,9 @@ def test_3_audit_fixes_saves_and_stress(game):
     game.player.on_ground = True
     step_game(game, 0.15)
     game.handle_interact_key()
+    assert game.altar_modal.active, "Altar choice modal should open!"
+    pygame.event.post(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_RETURN))
+    game.handle_events()
     assert game.is_altar_ritual_active(), "Altar ritual should start!"
     # Inject forbidden inputs during ritual
     for ev in (

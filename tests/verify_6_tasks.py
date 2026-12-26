@@ -265,7 +265,12 @@ def test_task4_and_task6_key_progression_and_altar(game):
     pygame.image.save(game.screen, os.path.join(SHOT_DIR, "mohg_central_blood_altar_glow.png"))
 
     game.handle_interact_key()
-    assert game.blood_altar.ritual_active, "Altar ritual should be active after pressing [E]!"
+    assert game.altar_modal.active, "Altar choice modal should open after pressing [E]!"
+    # Select default option (POLISH THE KEY) via Enter
+    pygame.event.post(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_RETURN))
+    game.handle_events()
+    assert not game.altar_modal.active, "Altar modal should close after confirming choice!"
+    assert game.blood_altar.ritual_active, "Altar ritual should be active after selecting POLISH THE KEY!"
     step_game(game, 1.55)
     assert not game.blood_altar.ritual_active, "Altar ritual should have finished!"
     assert game.throne_key_state == "throne_key", f"Expected throne_key after ritual, got {game.throne_key_state}"

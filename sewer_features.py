@@ -404,9 +404,150 @@ class WaygateConfirmModal:
 
 
 # ======================================================================
-# Mohg Arena Central Blood Altar (Transforms ??? KEY -> THRONE KEY)
+# Mohg Arena Central Blood Altar Dual-Branch Choice Modal & Pedestal
 # ======================================================================
 MOHG_ALTAR_POS = (800, 656)  # Exact horizontal center of map/mohg_arena.tmx (1600 x 768)
+
+
+class AltarChoiceModal:
+    """
+    Minimalist pixel ritual modal at Mohg's Central Blood Altar:
+      - Option 0: SACRIFICE YOURSELF (#E62E4D) -> MAX HP -15 | HEAL -5% | GAIN FLESH KEY
+      - Option 1: POLISH THE KEY (#00D8FF / #C8A86B) -> NO PENALTY | GAIN THRONE KEY
+      - Full keyboard (W/S, Up/Down, Enter/Space, ESC -> cancel without consuming key) & mouse support.
+    """
+
+    def __init__(self):
+        self.active = False
+        self.selected = 1  # Default highlight on POLISH THE KEY to prevent accidental sacrifice
+        self.elapsed = 0.0
+        self.option_rects = [pygame.Rect(0, 0, 520, 74), pygame.Rect(0, 0, 520, 74)]
+        self.title_font = get_pixel_font(30)
+        self.opt_font = get_pixel_font(24)
+        self.sub_font = get_pixel_font(15)
+        self.hint_font = get_pixel_font(14)
+        self._veil_surf = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
+        self._veil_surf.fill((7, 5, 11, 188))
+        self._panel_surf = pygame.Surface((620, 326), pygame.SRCALPHA)
+        self._panel_surf.fill((12, 9, 16, 242))
+
+    def open(self):
+        self.active = True
+        self.selected = 1
+        self.elapsed = 0.0
+        get_audio().play_sfx("prompt_pop")
+
+    def close(self):
+        self.active = False
+
+    def update(self, raw_dt):
+        if self.active:
+            self.elapsed += raw_dt
+
+    def handle_event(self, event):
+        """
+        Returns:
+          - ("SACRIFICE", None)
+          - ("POLISH", None)
+          - ("CANCEL", None) on ESC (does NOT consume ??? KEY)
+          - None while choosing
+        """
+        if not self.active:
+            return None
+
+        if event.type == pygame.KEYDOWN:
+            if event.key in (pygame.K_UP, pygame.K_w):
+                self.selected = (self.selected - 1) % 2
+                get_audio().play_sfx("prompt_pop")
+            elif event.key in (pygame.K_DOWN, pygame.K_s):
+                self.selected = (self.selected + 1) % 2
+                get_audio().play_sfx("prompt_pop")
+            elif event.key == pygame.K_ESCAPE:
+                self.close()
+                get_audio().play_sfx("prompt_pop")
+                return ("CANCEL", None)
+            elif event.key in (pygame.K_RETURN, pygame.K_SPACE):
+                choice = "SACRIFICE" if self.selected == 0 else "POLISH"
+                self.close()
+                return (choice, None)
+
+        elif event.type == pygame.MOUSEMOTION:
+            for idx, rect in enumerate(self.option_rects):
+                if rect.collidepoint(event.pos):
+                    if self.selected != idx:
+                        self.selected = idx
+                        get_audio().play_sfx("prompt_pop")
+                    break
+
+        elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+            for idx, rect in enumerate(self.option_rects):
+                if rect.collidepoint(event.pos):
+                    choice = "SACRIFICE" if idx == 0 else "POLISH"
+                    self.close()
+                    return (choice, None)
+
+        return None
+
+    def draw(self, screen):
+        if not self.active:
+            return
+
+        screen.blit(self._veil_surf, (0, 0))
+        pw, ph = 620, 326
+        px = (WIDTH - pw) // 2
+        py = (HEIGHT - ph) // 2
+        screen.blit(self._panel_surf, (px, py))
+
+        gold = (200, 168, 107)
+        crimson = (230, 46, 77)
+        cyan = (0, 216, 255)
+        pygame.draw.line(screen, gold, (px, py), (px + pw, py), 2)
+        pygame.draw.line(screen, gold, (px, py + ph), (px + pw, py + ph), 2)
+        pygame.draw.line(screen, crimson, (px + 28, py + 6), (px + pw - 28, py + 6), 1)
+        pygame.draw.line(screen, crimson, (px + 28, py + ph - 6), (px + pw - 28, py + ph - 6), 1)
+
+        title = self.title_font.render("BLOOD ALTAR", False, gold)
+        screen.blit(title, title.get_rect(center=(WIDTH // 2, py + 42)))
+
+        entries = (
+            (
+                "SACRIFICE YOURSELF",
+                "MAX HP -15  |  HEAL -5%  |  GAIN FLESH KEY",
+                crimson,
+                (44, 14, 22),
+            ),
+            (
+                "POLISH THE KEY",
+                "NO PENALTY  |  GAIN THRONE KEY",
+                cyan,
+                (14, 26, 40),
+            ),
+        )
+        pulse = 0.5 + 0.5 * math.sin(self.elapsed * 5.0)
+        for idx, (label, sub, accent, sel_bg) in enumerate(entries):
+            rect = pygame.Rect(px + 48, py + 84 + idx * 92, pw - 96, 76)
+            self.option_rects[idx] = rect
+            is_sel = self.selected == idx
+            pygame.draw.rect(screen, sel_bg if is_sel else (18, 16, 26), rect, border_radius=3)
+            pygame.draw.rect(screen, accent if is_sel else (64, 62, 80), rect, 2 if is_sel else 1, border_radius=3)
+
+            if is_sel:
+                dx = rect.left + 18
+                dy = rect.centery
+                mcol = (255, int(115 + 65 * pulse), int(125 + 65 * pulse)) if idx == 0 else (160, 242, 255)
+                pygame.draw.polygon(screen, mcol, [(dx, dy - 6), (dx + 6, dy), (dx, dy + 6), (dx - 6, dy)])
+
+            lbl_surf = self.opt_font.render(label, False, accent if is_sel else (195, 198, 212))
+            sub_surf = self.sub_font.render(sub, False, (238, 232, 236) if is_sel else (128, 130, 148))
+            screen.blit(lbl_surf, (rect.left + 38, rect.top + 14))
+            screen.blit(sub_surf, (rect.left + 38, rect.top + 46))
+
+        hint = self.hint_font.render(
+            "[W/S] SELECT   [ENTER] CONFIRM   [ESC] CANCEL",
+            False,
+            (142, 148, 172),
+        )
+        screen.blit(hint, hint.get_rect(center=(WIDTH // 2, py + ph - 24)))
 
 
 class BloodAltar:
@@ -414,11 +555,12 @@ class BloodAltar:
     Central Blood Chalice Altar in Mohg's Arena (x=800, floor y=656):
       - Dormant & non-interactable while Mohg is undefeated.
       - Once Mohg is defeated & player holds ??? KEY ('unknown'): pulses with crimson/gold
-        embers and shows [E] TRANSFORM KEY.
-      - Pressing [E] plays a 1.35s transformation ritual -> permanently grants THRONE KEY.
-      - Once transformed ('throne_key'): quiet ambient glow, no prompt or replay.
-      - If Mohg defeated with 'none' key: shows [E] EXAMINE -> pressing [E] returns
-        'NEED_UNKNOWN_KEY' safely without crashing.
+        embers and shows [E] BLOOD ALTAR (opens AltarChoiceModal).
+      - Supports two rituals:
+          * mode='sacrifice': crimson blood-drain ritual -> grants FLESH KEY ('flesh_key')
+          * mode='polish':    golden-white purify ritual -> grants THRONE KEY ('throne_key')
+      - Once transformed ('throne_key' or 'flesh_key'): quiet ambient glow, no prompt or replay.
+      - If Mohg defeated with 'none' key: shows [E] EXAMINE safely without crashing.
     """
 
     _SPRITE_CACHE = None
@@ -435,6 +577,7 @@ class BloodAltar:
         self.anim_timer = 0.0
 
         self.ritual_active = False
+        self.ritual_mode = "polish"  # "polish" | "sacrifice"
         self.ritual_timer = 0.0
         self.ritual_duration = 1.35
         self._ritual_flashed = False
@@ -484,10 +627,11 @@ class BloodAltar:
             return False
         return str(key_state) in ("unknown", "none")
 
-    def start_ritual(self, on_complete):
+    def start_ritual(self, on_complete, mode="polish"):
         if self.ritual_active:
             return
         self.ritual_active = True
+        self.ritual_mode = "sacrifice" if str(mode) == "sacrifice" else "polish"
         self.ritual_timer = 0.0
         self._ritual_flashed = False
         self._ritual_callback = on_complete
@@ -498,15 +642,21 @@ class BloodAltar:
         self.anim_timer += dt
 
         active_glow = bool(mohg_defeated) and (str(key_state) == "unknown" or self.ritual_active)
-        rate = 34.0 if self.ritual_active else (14.0 if active_glow else 0.0)
+        rate = 38.0 if self.ritual_active else (14.0 if active_glow else 0.0)
         if rate > 0.0 and random.random() < min(1.0, dt * rate):
+            if self.ritual_active and self.ritual_mode == "sacrifice":
+                palette = ((230, 46, 77), (165, 16, 40), (255, 112, 128))
+            elif self.ritual_active:
+                palette = ((255, 240, 185), (228, 188, 102), (110, 232, 255))
+            else:
+                palette = ((230, 46, 77), (240, 198, 108), (255, 118, 132))
             self.embers.append([
                 self.pos_x + random.uniform(-34.0, 34.0),
                 self.pos_y - random.uniform(52.0, 76.0),
                 random.uniform(-16.0, 16.0),
                 random.uniform(-92.0, -40.0),
                 random.uniform(0.45, 0.90),
-                random.choice(((230, 46, 77), (240, 198, 108), (255, 118, 132))),
+                random.choice(palette),
             ])
         alive_e = []
         for e in self.embers:
@@ -521,8 +671,12 @@ class BloodAltar:
             self.ritual_timer += dt
             if not self._ritual_flashed and self.ritual_timer >= 0.78:
                 self._ritual_flashed = True
-                get_audio().play_sfx("checkpoint_heal")
-                get_audio().play_sfx("level_clear")
+                if self.ritual_mode == "sacrifice":
+                    get_audio().play_sfx("boss_hit")
+                    get_audio().play_sfx("encounter")
+                else:
+                    get_audio().play_sfx("checkpoint_heal")
+                    get_audio().play_sfx("level_clear")
             if self.ritual_timer >= self.ritual_duration:
                 self.ritual_active = False
                 cb = self._ritual_callback
@@ -550,16 +704,28 @@ class BloodAltar:
         if mohg_defeated:
             pulse = 0.5 + 0.5 * math.sin(self.anim_timer * (7.5 if self.ritual_active else 3.8))
             if str(key_state) == "unknown" or self.ritual_active:
-                rad = int(52 + 16 * pulse + (22 if self.ritual_active else 0))
+                rad = int(52 + 16 * pulse + (24 if self.ritual_active else 0))
                 aura = pygame.Surface((rad * 2 + 8, rad * 2 + 8), pygame.SRCALPHA)
                 ac = (rad + 4, rad + 4)
-                pygame.draw.circle(aura, (190, 22, 46, int(68 + 52 * pulse)), ac, rad)
-                pygame.draw.circle(aura, (228, 188, 102, int(72 + 54 * pulse)), ac, max(10, int(rad * 0.58)), 3)
+                if self.ritual_active and self.ritual_mode == "sacrifice":
+                    pygame.draw.circle(aura, (215, 22, 48, int(92 + 56 * pulse)), ac, rad)
+                    pygame.draw.circle(aura, (255, 92, 114, int(96 + 56 * pulse)), ac, max(10, int(rad * 0.58)), 3)
+                elif self.ritual_active:
+                    pygame.draw.circle(aura, (228, 198, 120, int(86 + 52 * pulse)), ac, rad)
+                    pygame.draw.circle(aura, (120, 236, 255, int(92 + 52 * pulse)), ac, max(10, int(rad * 0.58)), 3)
+                else:
+                    pygame.draw.circle(aura, (190, 22, 46, int(68 + 52 * pulse)), ac, rad)
+                    pygame.draw.circle(aura, (228, 188, 102, int(72 + 54 * pulse)), ac, max(10, int(rad * 0.58)), 3)
                 surface.blit(aura, (sx - rad - 4, by - 66 - rad - 4))
             elif str(key_state) == "throne_key":
                 rad = 34
                 aura = pygame.Surface((rad * 2 + 4, rad * 2 + 4), pygame.SRCALPHA)
                 pygame.draw.circle(aura, (200, 168, 107, 42), (rad + 2, rad + 2), rad)
+                surface.blit(aura, (sx - rad - 2, by - 64 - rad - 2))
+            elif str(key_state) == "flesh_key":
+                rad = 36
+                aura = pygame.Surface((rad * 2 + 4, rad * 2 + 4), pygame.SRCALPHA)
+                pygame.draw.circle(aura, (220, 36, 62, 52), (rad + 2, rad + 2), rad)
                 surface.blit(aura, (sx - rad - 2, by - 64 - rad - 2))
 
         surface.blit(self.sprite, self.rect.move(-camera_x, -camera_y))
@@ -573,7 +739,8 @@ class BloodAltar:
             p = min(1.0, self.ritual_timer / max(0.05, self.ritual_duration))
             rise = math.sin(min(1.0, p / 0.78) * math.pi * 0.5) * 44.0
             ky = by - 92 - int(round(rise))
-            cur_state = "throne_key" if self._ritual_flashed else "unknown"
+            target_key = "flesh_key" if self.ritual_mode == "sacrifice" else "throne_key"
+            cur_state = target_key if self._ritual_flashed else "unknown"
             k_rect = pygame.Rect(0, 0, 44, 44)
             k_rect.center = (sx, ky)
             if 0.65 <= self.ritual_timer <= 1.15:
@@ -581,8 +748,12 @@ class BloodAltar:
                 fr = int(16 + 76 * fp)
                 fa = max(0, min(255, int(235 * (1.0 - fp))))
                 ring = pygame.Surface((fr * 2 + 8, fr * 2 + 8), pygame.SRCALPHA)
-                pygame.draw.circle(ring, (255, 224, 152, fa), (fr + 4, fr + 4), fr, 4)
-                pygame.draw.circle(ring, (230, 46, 77, fa), (fr + 4, fr + 4), max(4, fr - 8), 2)
+                if self.ritual_mode == "sacrifice":
+                    pygame.draw.circle(ring, (230, 46, 77, fa), (fr + 4, fr + 4), fr, 4)
+                    pygame.draw.circle(ring, (255, 160, 172, fa), (fr + 4, fr + 4), max(4, fr - 8), 2)
+                else:
+                    pygame.draw.circle(ring, (255, 224, 152, fa), (fr + 4, fr + 4), fr, 4)
+                    pygame.draw.circle(ring, (110, 232, 255, fa), (fr + 4, fr + 4), max(4, fr - 8), 2)
                 surface.blit(ring, (sx - fr - 4, ky - fr - 4))
             draw_key_icon(surface, cur_state, k_rect, elapsed=self.anim_timer * 2.0)
             return
@@ -595,7 +766,7 @@ class BloodAltar:
                     self.rect.top - 18,
                     camera_x,
                     camera_y,
-                    "[E] TRANSFORM KEY",
+                    "[E] BLOOD ALTAR",
                     font,
                     border_color=(228, 188, 102),
                     text_color=(255, 242, 212),

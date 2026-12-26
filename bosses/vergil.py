@@ -134,7 +134,7 @@ class Vergil(BaseBoss):
         self.sync_boxes()
 
     def _apply_initial_phase(self):
-        """Initialize Vergil cleanly into the first phase in self.active_phases (e.g. Phase 2 on NORMAL)."""
+        """Initialize Vergil cleanly into the first phase in self.active_phases."""
         first_phase = self.active_phases[0] if self.active_phases else 1
         self.phase = first_phase
         if first_phase >= 3:
@@ -1287,7 +1287,7 @@ class Vergil(BaseBoss):
         self.tick_secondary_skill(dt, active_hitboxes, vfx_group, map_width)
 
         # Phase 2 Trigger: ONLY if 2 in active_phases and not yet triggered
-        # HELL ([1,2,3], max=200): <= 133 (2/3); HARD ([1,2], max=160): <= 80 (1/2); NORMAL ([2]): already Phase 2!
+        # HELL ([1,2,3], max=200): <= 133.3 (2/3); HARD ([1,2,3], max=160): <= 106.7 (2/3); NORMAL ([1,2], max=120): <= 60 (1/2)
         p2_hp_thresh = (
             (self.max_hp * 2.0 / 3.0)
             if 3 in self.active_phases
@@ -1302,7 +1302,7 @@ class Vergil(BaseBoss):
         ):
             self._trigger_phase_2(vfx_group=vfx_group)
 
-        # Phase 3 Trigger: ONLY if 3 in active_phases (HELL only!)
+        # Phase 3 Trigger: ONLY if 3 in active_phases (HARD & HELL)
         if (
             3 in self.active_phases
             and not self.phase3_triggered

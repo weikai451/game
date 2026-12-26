@@ -2,9 +2,9 @@
 Centralized Data-Driven 3-Tier Difficulty Configuration (NORMAL / HARD / HELL).
 
 Baseline principle:
-  - HELL   = 1.0x (100% identical to original game stats & full 3-phase Boss fights)
-  - HARD   = 0.8x enemy HP/damage/projectile speed, Boss Phases [1, 2]
-  - NORMAL = 0.6x enemy HP/damage/projectile speed, Boss Phases [2] only
+  - HELL   = 1.0x (100% identical to original game stats & full 3-phase Boss fights [1, 2, 3])
+  - HARD   = 0.8x enemy HP/damage/projectile speed, full 3-phase Boss fights [1, 2, 3]
+  - NORMAL = 0.6x enemy HP/damage/projectile speed, 2-phase Boss fights [1, 2]
 """
 
 from typing import Dict, Any, Sequence, List
@@ -16,31 +16,31 @@ DIFFICULTY_CONFIGS: Dict[str, Dict[str, Any]] = {
     "normal": {
         "id": "normal",
         "label": "NORMAL",
-        "subtitle": "BOSS: PHASE 2",
+        "subtitle": "",
         "color": (0, 216, 255),       # Cyan #00D8FF
         "enemy_hp_mult": 0.6,
         "enemy_damage_mult": 0.6,
         "boss_speed_mult": 0.6,
         "cooldown_mult": round(1.0 / 0.6, 3),  # ~1.667
-        "boss_phases": [2],
+        "boss_phases": [1, 2],
         "player_damage_mult": 1.0,
     },
     "hard": {
         "id": "hard",
         "label": "HARD",
-        "subtitle": "BOSS: PHASE 1-2",
+        "subtitle": "",
         "color": (255, 176, 32),      # Amber Gold #FFB020
         "enemy_hp_mult": 0.8,
         "enemy_damage_mult": 0.8,
         "boss_speed_mult": 0.8,
         "cooldown_mult": round(1.0 / 0.8, 3),  # 1.25
-        "boss_phases": [1, 2],
+        "boss_phases": [1, 2, 3],
         "player_damage_mult": 1.0,
     },
     "hell": {
         "id": "hell",
         "label": "HELL",
-        "subtitle": "ORIGINAL  |  BOSS: PHASE 1-3",
+        "subtitle": "",
         "color": (230, 46, 77),       # Crimson #E62E4D
         "enemy_hp_mult": 1.0,
         "enemy_damage_mult": 1.0,

@@ -771,7 +771,7 @@ class DifficultyMenu:
         self.selected = 2  # Default highlight on HELL (original 1.0x) or selectable freely
         self.elapsed = 0.0
         self.title_font = get_pixel_font(42)
-        self.name_font = get_pixel_font(30)
+        self.name_font = get_pixel_font(36)
         self.sub_font = get_pixel_font(17)
         self.small_font = get_pixel_font(15)
         self.white = (242, 248, 255)
@@ -859,10 +859,13 @@ class DifficultyMenu:
                 pygame.draw.polygon(screen, col, pts)
                 pygame.draw.circle(screen, self.white, (star_cx, star_cy), 2)
 
-            lbl = self.name_font.render(cfg["label"], False, col if is_sel else (185, 195, 218))
-            sub = self.sub_font.render(cfg["subtitle"], False, self.white if is_sel else self.dim)
-            screen.blit(lbl, (card.x + 32, card.y + 22))
-            screen.blit(sub, (card.x + 32, card.y + 62))
+            lbl_col = col if is_sel else (185, 195, 218)
+            lbl = self.name_font.render(cfg["label"], False, lbl_col)
+            lbl_rect = lbl.get_rect(center=card.center)
+            if is_sel:
+                shadow = self.name_font.render(cfg["label"], False, (8, 12, 22))
+                screen.blit(shadow, (lbl_rect.x + 2, lbl_rect.y + 2))
+            screen.blit(lbl, lbl_rect)
 
         hint = self.small_font.render(
             "[ENTER] START   [ESC] BACK",

@@ -103,9 +103,10 @@ class Player(pygame.sprite.Sprite):
         self.max_charm_slots = 3
         self.slash_combo_counter = 0
         self.pending_charm_wave = False
-        # Elden Ring–style Crimson Tears Healing Flask (R key, 3 charges, +20% max HP, standing lock)
+        # Elden Ring–style Crimson Tears Healing Flask (R key, 3 charges, +20% max HP base, standing lock)
         self.max_flasks = 3
         self.flasks = 3
+        self.flask_heal_ratio = 0.20
         self.coins = 0  # 金幣：死亡重生不清除，開新遊戲才歸零
         self.is_drinking = False
         self.drink_timer = 0.0
@@ -1234,7 +1235,8 @@ class Player(pygame.sprite.Sprite):
             # Mid-drink heal trigger (at ~0.36s into the 0.88s standing drink lock)
             if not self.drink_healed and self.drink_timer <= (self.drink_duration - 0.36):
                 self.drink_healed = True
-                heal_amount = max(1, int(self.max_hp * 0.20))
+                heal_ratio = max(0.01, float(getattr(self, "flask_heal_ratio", 0.20)))
+                heal_amount = max(1, int(self.max_hp * heal_ratio))
                 self.player_hp = min(self.max_hp, self.player_hp + heal_amount)
                 self.drink_aura_timer = 0.70
                 self.status_text = f"+{heal_amount} HP"

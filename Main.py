@@ -98,6 +98,7 @@ from sewer_features import (
     AcidPit,
     TorchStand,
     BloodAltar,
+    AltarChoiceModal,
     WaygateConfirmModal,
     BASEMENT_ACID_PITS,
     TORCH_STAND_POS,
@@ -107,7 +108,7 @@ from sewer_features import (
 from tutorial_system import GuidedTutorialManager
 from dialogue_system import DialogueBox
 from npc import NPC
-from shop import Shop, apply_saved_upgrades
+from shop import Shop, MAX_HP_BONUS, apply_saved_upgrades
 from pickups import spawn_coin_burst, update_coins
 from charms import (
     CHARM_DEFS,
@@ -386,6 +387,9 @@ class Game:
         self.shop_purchases = {}
         self.shop = Shop()
         self.waygate_modal = WaygateConfirmModal()
+        self.altar_modal = AltarChoiceModal()
+        self.altar_choice = "none"       # "none" | "sacrifice" | "polish"
+        self.ending_variant = "polish"   # "polish" | "sacrifice"
         self.mohg_encounter_started = False
         self.mohg_bgm_started = False
         self.mohg_intro_seen = False
@@ -574,6 +578,8 @@ class Game:
             self.dialogue_box.reset()
         if hasattr(self, "waygate_modal") and self.waygate_modal is not None:
             self.waygate_modal.close()
+        if hasattr(self, "altar_modal") and self.altar_modal is not None:
+            self.altar_modal.close()
         if hasattr(self, "shop") and self.shop is not None:
             self.shop.close()
         if hasattr(self, "inventory_ui") and self.inventory_ui is not None:
@@ -1435,9 +1441,14 @@ class Game:
             return
         t = pygame.time.get_ticks() * 0.004
         pulse = 0.5 + 0.5 * math.sin(t)
-        has_key = self.throne_key_state == "throne_key"
+        has_throne = self.throne_key_state == "throne_key"
+        has_flesh = self.throne_key_state == "flesh_key"
         panel = self._get_barrier_surf(sr.width, sr.height)
-        if has_key:
+        if has_flesh:
+            fill_col = (88, 14, 28, int(120 + 50 * pulse))
+            line_col = (230, 46, 77, int(130 + 60 * pulse))
+            border_col = (255, 92, 118, int(205 + 48 * pulse))
+        elif has_throne:
             fill_col = (90, 62, 22, int(105 + 45 * pulse))
             line_col = (245, 208, 120, int(120 + 60 * pulse))
             border_col = (255, 218, 130, int(200 + 50 * pulse))
@@ -1454,8 +1465,13 @@ class Game:
         cx = sr.width // 2
         pygame.draw.rect(panel, (18, 10, 16, 235), (cx - 6, kh_y - 10, 12, 22))
         pygame.draw.rect(panel, border_col, (cx - 6, kh_y - 10, 12, 22), 2)
-        pygame.draw.rect(panel, (255, 220, 135, 240) if has_key else (210, 52, 74, 220), (cx - 2, kh_y - 5, 4, 4))
-        pygame.draw.rect(panel, (255, 220, 135, 240) if has_key else (210, 52, 74, 220), (cx - 1, kh_y, 2, 7))
+        keyhole_col = (
+            (255, 96, 120, 245)
+            if has_flesh
+            else ((255, 220, 135, 240) if has_throne else (210, 52, 74, 220))
+        )
+        pygame.draw.rect(panel, keyhole_col, (cx - 2, kh_y - 5, 4, 4))
+        pygame.draw.rect(panel, keyhole_col, (cx - 1, kh_y, 2, 7))
         surface.blit(panel, sr.topleft)
 
     def _spawn_vestibule_miniboss(self):
@@ -1871,7 +1887,33 @@ class Game:
             "sans_defeated": bool(self.boss_defeated.get("sans", False)),
             "vergil_defeated": bool(self.boss_defeated.get("vergil", False)),
             "miniboss_defeated": bool(self.miniboss_defeated),
+            "altar_choice": str(self.altar_choice),
+            "throne_key_state": str(self.throne_key_state),
         }
+
+    def _recalculate_player_stats(self, refill_hp=False, refill_flasks=False):
+        """
+        Single canonical stat derivation (prevents double-deduction across saves, reloads & respawns):
+          max_hp           = max(1, 100 + shop_max_hp_purchases * MAX_HP_BONUS - (15 if sacrificed else 0))
+          max_flasks       = 3 + shop_max_flask_purchases
+          flask_heal_ratio = 0.15 if sacrificed else 0.20  (Option A1: -5 percentage points)
+        """
+        if not hasattr(self, "player") or self.player is None:
+            return
+        purchases = self.shop_purchases if isinstance(self.shop_purchases, dict) else {}
+        base_max_hp = 100 + int(purchases.get("max_hp", 0)) * MAX_HP_BONUS
+        hp_penalty = 15 if self.altar_choice == "sacrifice" else 0
+        self.player.max_hp = max(1, base_max_hp - hp_penalty)
+        self.player.max_flasks = 3 + int(purchases.get("max_flask", 0))
+        self.player.flask_heal_ratio = 0.15 if self.altar_choice == "sacrifice" else 0.20
+        if refill_hp:
+            self.player.player_hp = self.player.max_hp
+        else:
+            self.player.player_hp = min(self.player.player_hp, self.player.max_hp)
+        if refill_flasks:
+            self.player.flasks = self.player.max_flasks
+        else:
+            self.player.flasks = min(self.player.flasks, self.player.max_flasks)
 
     def _update_lifts(self, dt):
         """Update vertical moving lifts and smoothly carry the player while riding them."""
@@ -1936,6 +1978,14 @@ class Game:
             npc.on_finish()
         if npc.npc_type == "shop":
             self.open_shop(npc)
+            return
+        if getattr(npc, "npc_id", None) == "old_king" and self.boss_defeated.get("vergil", False):
+            self.ending_variant = "sacrifice" if self.altar_choice == "sacrifice" else "polish"
+            self.ending_timer = 0.0
+            self.audio.stop_bgm(fadeout_ms=900)
+            self.audio.play_sfx("level_clear")
+            self.state = State.ENDING
+            print(f"[Ending] Triggered '{self.ending_variant}' ending via Old King dialogue.")
 
     def open_shop(self, npc=None):
         """Open the merchant shop overlay (pauses the game world while active)."""
@@ -1985,6 +2035,8 @@ class Game:
             self.vergil_left_lock_rect = None
             self.vergil_return_respawn = None
             self.throne_key_state = "none"
+            self.altar_choice = "none"
+            self.ending_variant = "polish"
             self.throne_room_unlocked = False
             self.throne_door_lock_rect = None
             self.blood_altar = None
@@ -2029,9 +2081,7 @@ class Game:
         self.player.owned_charms = carried_owned
         self.player.equipped_charms = [c for c in carried_equipped if c in carried_owned][:carried_max_slots]
         self.player.max_charm_slots = carried_max_slots
-        if keep_progress:
-            # Re-apply permanent shop upgrades (flask capacity / max HP) to the new Player
-            apply_saved_upgrades(self.player, self.shop_purchases)
+        self._recalculate_player_stats(refill_hp=True, refill_flasks=True)
         self.shop.close()
         self.player.god_mode = self.debug_mode
         self.player.difficulty_id = self.difficulty
@@ -2084,6 +2134,8 @@ class Game:
         """
         if hasattr(self, "waygate_modal"):
             self.waygate_modal.close()
+        if hasattr(self, "altar_modal"):
+            self.altar_modal.close()
         if hasattr(self, "inventory_ui"):
             self.inventory_ui.open_flag = False
         if hasattr(self, "timed_banners"):
@@ -2204,10 +2256,8 @@ class Game:
                 str(c) for c in saved_equipped if str(c) in self.player.owned_charms
             ][:saved_max_slots]
             self._backfill_defeated_boss_charms()
-            self.player.max_hp = 100
-            self.player.max_flasks = 3
             self.player.difficulty_id = self.difficulty
-            apply_saved_upgrades(self.player, self.shop_purchases)
+            self._recalculate_player_stats(refill_hp=True, refill_flasks=True)
             self.player.ground_y = float(self.get_floor_y_at(sx, default=int(sy), ref_y=sy))
             self.player.disable_fly()
             self.player.reset_state_on_respawn(sx, sy)
@@ -2328,6 +2378,8 @@ class Game:
             return
         if self.blood_altar is not None and self.blood_altar.ritual_active:
             return
+        if self.altar_modal.active:
+            return
 
         # 00. Pick up nearby Charm Drop or Key Drop immediately on [E]
         if self._try_collect_charm_drops(force_nearby=True):
@@ -2335,7 +2387,7 @@ class Game:
         if self._try_collect_key_drops(force_nearby=True):
             return
 
-        # 00a. Mohg Arena Central Blood Altar ([E] TRANSFORM KEY / EXAMINE after Mohg is defeated)
+        # 00a. Mohg Arena Central Blood Altar ([E] opens dual-branch AltarChoiceModal after Mohg is defeated)
         if (
             self.is_mohg_arena()
             and self.blood_altar is not None
@@ -2343,27 +2395,10 @@ class Game:
             and self.boss_defeated.get("mohg", False)
         ):
             if self.throne_key_state == "unknown":
-                def _finish_altar_ritual():
-                    self.throne_key_state = "throne_key"
-                    self.audio.play_sfx("checkpoint_heal")
-                    self.audio.play_sfx("level_clear")
-                    self.vfx_group.add(
-                        HealVFX(self.blood_altar.pos_x, self.blood_altar.pos_y, duration=0.95)
-                    )
-                    self.timed_banners.push(
-                        "KEY TRANSFORMED: THRONE KEY",
-                        subtitle="SEAL OF THE 4F THRONE ROOM",
-                        style="charm",
-                        duration=4.0,
-                        accent_color=(245, 205, 115),
-                    )
-                    print("[BloodAltar] Transformed ??? KEY -> THRONE KEY")
-
                 self.player.velocity_x = 0.0
                 self.player.holding_move_key = False
                 self.player.stop_block()
-                self.audio.play_sfx("portal_warp")
-                self.blood_altar.start_ritual(on_complete=_finish_altar_ritual)
+                self.altar_modal.open()
                 return
             elif self.throne_key_state == "none":
                 self.audio.play_sfx("block")
@@ -2382,7 +2417,23 @@ class Game:
             and not self.throne_room_unlocked
             and self.player.collision_rect.colliderect(self.throne_door_interact_rect)
         ):
-            if self.throne_key_state == "throne_key":
+            if self.throne_key_state == "flesh_key":
+                self.throne_room_unlocked = True
+                self._unlock_throne_door_barrier(play_fx=True)
+                self.audio.play_sfx("encounter")
+                self.audio.play_sfx("level_clear")
+                self.screen_shake_timer = max(self.screen_shake_timer, 0.45)
+                self.screen_shake_intensity = max(self.screen_shake_intensity, 9.0)
+                self.player.bloodloss_proc_flash = max(self.player.bloodloss_proc_flash, 0.35)
+                self.timed_banners.push(
+                    "THE SEAL YIELDS TO BLOOD...",
+                    subtitle="VERGIL AWAITS BEYOND",
+                    style="boss",
+                    duration=4.0,
+                    accent_color=(230, 46, 77),
+                )
+                print("[4F Throne Room] Unlocked with FLESH KEY!")
+            elif self.throne_key_state == "throne_key":
                 self.throne_room_unlocked = True
                 self._unlock_throne_door_barrier(play_fx=True)
                 self.audio.play_sfx("checkpoint_heal")
@@ -2750,6 +2801,7 @@ class Game:
                 "outpost_cleared": bool(self.outpost_cleared),
                 "miniboss_defeated": bool(self.miniboss_defeated),
                 "throne_key_state": str(self.throne_key_state),
+                "altar_choice": str(self.altar_choice),
                 "throne_room_unlocked": bool(self.throne_room_unlocked),
                 "mohg_defeated": bool(self.boss_defeated.get("mohg", False)),
                 "mohg_intro_seen": bool(self.mohg_intro_seen),
@@ -2789,11 +2841,20 @@ class Game:
         self.outpost_cleared = bool(world_data.get("outpost_cleared", False))
         self.miniboss_defeated = bool(world_data.get("miniboss_defeated", False))
         raw_key = str(world_data.get("throne_key_state", "none")).lower()
-        if raw_key not in ("none", "unknown", "throne_key"):
+        if raw_key not in ("none", "unknown", "throne_key", "flesh_key"):
             raw_key = "none"
         if self.miniboss_defeated and raw_key == "none":
             raw_key = "unknown"
         self.throne_key_state = raw_key
+        raw_altar = str(world_data.get("altar_choice", "")).lower()
+        if raw_altar not in ("none", "sacrifice", "polish"):
+            if self.throne_key_state == "flesh_key":
+                raw_altar = "sacrifice"
+            elif self.throne_key_state == "throne_key":
+                raw_altar = "polish"
+            else:
+                raw_altar = "none"
+        self.altar_choice = raw_altar
         self.throne_room_unlocked = bool(world_data.get("throne_room_unlocked", False))
         self.mohg_intro_seen = bool(world_data.get("mohg_intro_seen", False))
         bosses = world_data.get("boss_defeated", {})
@@ -2857,9 +2918,7 @@ class Game:
         self.player.max_charm_slots = max_slots
         self.player.equipped_charms = list(clean_eq)
         self._backfill_defeated_boss_charms()
-        self.player.max_hp = 100
-        self.player.max_flasks = 3
-        apply_saved_upgrades(self.player, self.shop_purchases)
+        self._recalculate_player_stats(refill_hp=True, refill_flasks=True)
         self.player.full_heal()
         self._bind_active_checkpoint_by_order(p_data.get("checkpoint_order"))
         self.mohg_return_respawn = MOHG_WAYGATE_SAFE_RETURN
@@ -2927,9 +2986,9 @@ class Game:
     def spawn_key_drop(self, key_state, pos):
         """Spawn a glowing bobbing Key Item Drop (e.g. ??? KEY from Rift Enforcer)."""
         kstate = str(key_state)
-        if kstate == "unknown" and self.throne_key_state in ("unknown", "throne_key"):
+        if kstate == "unknown" and self.throne_key_state in ("unknown", "throne_key", "flesh_key"):
             return None
-        if kstate == "throne_key" and self.throne_key_state == "throne_key":
+        if kstate in ("throne_key", "flesh_key") and self.throne_key_state in ("throne_key", "flesh_key"):
             return None
         for existing in self.key_drops:
             if existing.key_state == kstate and not existing.collected:
@@ -3342,6 +3401,68 @@ class Game:
 
             # ---------- 4. Gameplay ----------
             elif self.state == State.PLAYING:
+                # Blood Altar dual-branch ritual modal pauses gameplay & owns all events while open
+                if self.altar_modal.active:
+                    a_res = self.altar_modal.handle_event(event)
+                    if a_res is not None:
+                        a_choice, _ = a_res
+                        if a_choice == "SACRIFICE" and self.blood_altar is not None:
+                            def _finish_sacrifice_ritual():
+                                self.altar_choice = "sacrifice"
+                                self.throne_key_state = "flesh_key"
+                                self._recalculate_player_stats(refill_hp=False, refill_flasks=False)
+                                self.audio.play_sfx("encounter")
+                                self.audio.play_sfx("boss_hit")
+                                self.screen_shake_timer = max(self.screen_shake_timer, 0.55)
+                                self.screen_shake_intensity = max(self.screen_shake_intensity, 10.0)
+                                self.player.bloodloss_proc_flash = max(self.player.bloodloss_proc_flash, 0.45)
+                                self.timed_banners.push(
+                                    "KEY ACQUIRED: FLESH KEY",
+                                    subtitle="MAX HP -15  |  HEAL -5%",
+                                    style="charm",
+                                    duration=4.0,
+                                    accent_color=(230, 46, 77),
+                                )
+                                print(
+                                    f"[BloodAltar] SACRIFICE YOURSELF -> FLESH KEY "
+                                    f"(max_hp={self.player.max_hp}, flask_heal_ratio={self.player.flask_heal_ratio:.2f})"
+                                )
+
+                            self.player.velocity_x = 0.0
+                            self.player.holding_move_key = False
+                            self.player.stop_block()
+                            self.audio.play_sfx("portal_warp")
+                            self.blood_altar.start_ritual(
+                                on_complete=_finish_sacrifice_ritual, mode="sacrifice"
+                            )
+                        elif a_choice == "POLISH" and self.blood_altar is not None:
+                            def _finish_polish_ritual():
+                                self.altar_choice = "polish"
+                                self.throne_key_state = "throne_key"
+                                self._recalculate_player_stats(refill_hp=False, refill_flasks=False)
+                                self.audio.play_sfx("checkpoint_heal")
+                                self.audio.play_sfx("level_clear")
+                                self.vfx_group.add(
+                                    HealVFX(self.blood_altar.pos_x, self.blood_altar.pos_y, duration=0.95)
+                                )
+                                self.timed_banners.push(
+                                    "KEY ACQUIRED: THRONE KEY",
+                                    subtitle="SEAL OF THE 4F THRONE ROOM",
+                                    style="charm",
+                                    duration=4.0,
+                                    accent_color=(245, 205, 115),
+                                )
+                                print("[BloodAltar] POLISH THE KEY -> THRONE KEY")
+
+                            self.player.velocity_x = 0.0
+                            self.player.holding_move_key = False
+                            self.player.stop_block()
+                            self.audio.play_sfx("portal_warp")
+                            self.blood_altar.start_ritual(
+                                on_complete=_finish_polish_ritual, mode="polish"
+                            )
+                    continue
+
                 # Blood Waygate confirmation modal pauses gameplay & owns all events while open
                 if self.waygate_modal.active:
                     w_res = self.waygate_modal.handle_event(event)
@@ -3927,6 +4048,11 @@ class Game:
             return
 
         if self.state != State.PLAYING:
+            return
+
+        if self.altar_modal.active:
+            self.altar_modal.update(raw_dt)
+            self.hud.update(raw_dt)
             return
 
         if self.waygate_modal.active:
@@ -4674,7 +4800,7 @@ class Game:
             ):
                 gate_label = (
                     "[E] UNLOCK"
-                    if self.throne_key_state == "throne_key"
+                    if self.throne_key_state in ("throne_key", "flesh_key")
                     else "[E] LOCKED"
                 )
                 draw_floating_prompt_box(
@@ -4743,6 +4869,7 @@ class Game:
                 not self.is_tutorial
                 and not self.dialogue_box.active
                 and not self.waygate_modal.active
+                and not self.altar_modal.active
             ):
                 for trigger in self.triggers:
                     trigger.draw_prompt(
@@ -4947,31 +5074,62 @@ class Game:
             )
 
         elif self.state == State.ENDING:
-            # INDIE CROSS Dimensional Rift Ending Screen (adopted & styled from origin/fish)
+            # Dual-Branch INDIE CROSS Dimensional Rift Ending Screen
             self.main_menu.draw_void_background(self.screen)
-            cx, cy = WIDTH // 2, HEIGHT // 2 - 48
+            cx, cy = WIDTH // 2, HEIGHT // 2 + 34
+            is_blood = self.ending_variant == "sacrifice"
+            if is_blood:
+                # Subtle crimson atmospheric border glow for Blood Rift ending
+                veil = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
+                veil.fill((36, 4, 12, 85))
+                pygame.draw.rect(veil, (230, 46, 77, 130), (0, 0, WIDTH, HEIGHT), 8)
+                self.screen.blit(veil, (0, 0))
+                tag_text = "ENDING II  -  BLOOD COVENANT"
+                title_text = "LORD OF THE BLOOD RIFT"
+                epilogue_text = "SEALED IN FLESH AND BLOOD. A CRIMSON DYNASTY RISES."
+                accent_l = (145, 16, 36)
+                accent_r = (230, 46, 77)
+                title_col = (255, 224, 226)
+                sub_col = (230, 148, 158)
+                tag_col = (230, 46, 77)
+            else:
+                tag_text = "ENDING I  -  PURIFIED THRONE"
+                title_text = "SOVEREIGN OF THE RIFT"
+                epilogue_text = "THE THRONE STANDS UNSTAINED. THE RIFT FALLS QUIET."
+                accent_l = (200, 168, 107)
+                accent_r = (0, 216, 255)
+                title_col = (255, 252, 240)
+                sub_col = (170, 222, 255)
+                tag_col = (232, 196, 104)
+
             self.hud.draw_text(
-                self.screen, "THE END", self.font_title_main, (230, 46, 77), (cx - 5, cy + 3)
+                self.screen, tag_text, self.hud.font_small, tag_col, (cx, cy - 48)
             )
             self.hud.draw_text(
-                self.screen, "THE END", self.font_title_main, (0, 216, 255), (cx + 5, cy + 3)
+                self.screen, title_text, self.font_title_sub, accent_l, (cx - 3, cy + 2)
             )
             self.hud.draw_text(
-                self.screen, "THE END", self.font_title_main, (255, 255, 255), (cx, cy)
+                self.screen, title_text, self.font_title_sub, accent_r, (cx + 3, cy + 2)
+            )
+            self.hud.draw_text(
+                self.screen, title_text, self.font_title_sub, title_col, (cx, cy)
+            )
+            self.hud.draw_text(
+                self.screen, epilogue_text, self.hud.font_small, sub_col, (cx, cy + 56)
             )
             self.hud.draw_text(
                 self.screen,
                 "THANKS FOR PLAYING INDIE CROSS",
-                self.hud.font_small,
-                (170, 215, 255),
-                (WIDTH // 2, HEIGHT // 2 + 44),
+                self.hud.font_hud,
+                (215, 224, 240),
+                (cx, cy + 114),
             )
             self.hud.draw_text(
                 self.screen,
                 "Press ENTER or SPACE to Return to Menu",
                 self.hud.font_hud,
-                (180, 190, 215),
-                (WIDTH // 2, HEIGHT // 2 + 106),
+                (165, 176, 202),
+                (cx, cy + 156),
             )
 
         # Layer 3 Foreground Screen-Breaking VFX Overlay (above ALL entities, camera zoom, and HUD!)
@@ -5037,6 +5195,10 @@ class Game:
             if self.waygate_modal.active:
                 self.waygate_modal.draw(self.screen)
 
+            # Blood Altar dual-branch ritual modal
+            if self.altar_modal.active:
+                self.altar_modal.draw(self.screen)
+
             # Unified Programmatic Pixel-Font Boss Title Cards (Sans, Vergil, and Mohg)
             if self.boss is not None and getattr(self.boss, "title_card_active", False):
                 tc_t = getattr(self.boss, "title_card_timer", 0.0)
@@ -5056,6 +5218,7 @@ class Game:
             and not self.inventory_ui.open_flag
             and not self.save_panel_open
             and not self.waygate_modal.active
+            and not self.altar_modal.active
             and not self.shop.active
             and not self.dialogue_box.active
         ):

@@ -301,13 +301,35 @@ def draw_charm_icon(surface, charm_id, rect, locked=False, elapsed=0.0):
 # ----------------------------------------------------------------------
 def draw_key_icon(surface, key_state, rect, elapsed=0.0):
     """
-    Draw crisp pixel-art key icon for 'unknown' (??? KEY) or 'throne_key' (THRONE KEY).
-    Strictly integer pixel rects/polygons with zero anti-aliasing.
+    Draw crisp pixel-art key icon for 'unknown' (??? KEY), 'throne_key' (THRONE KEY),
+    or 'flesh_key' (FLESH KEY). Strictly integer pixel rects/polygons with zero anti-aliasing.
     """
     cx, cy = rect.centerx, rect.centery
     size = min(rect.width, rect.height)
     s = max(2, size // 12)
     pulse = 0.84 + 0.16 * math.sin(elapsed * 4.8)
+
+    if key_state == "flesh_key":
+        # Pulsing crimson & bone-ivory Flesh Key forged at Mohg's Blood Altar
+        crimson = (int(230 * pulse), int(40 * pulse), int(68 * pulse))
+        deep = (118, 16, 34)
+        bone = (238, 212, 198)
+        glow = (255, 132, 148)
+        bow = [(cx - s * 5, cy), (cx - s * 3, cy - s * 3), (cx - s, cy), (cx - s * 3, cy + s * 3)]
+        pygame.draw.polygon(surface, crimson, bow)
+        pygame.draw.polygon(surface, deep, bow, 2)
+        # Organic pulsing ruby eye inside bow
+        pygame.draw.rect(surface, (42, 6, 14), (cx - s * 4, cy - s, s * 2, s * 2))
+        pygame.draw.rect(surface, glow, (cx - s * 3 - s // 2, cy - s // 2, max(2, s), max(2, s)))
+        # Bone-ribbed crimson shaft & jagged blood teeth
+        pygame.draw.rect(surface, crimson, (cx - s, cy - s // 2, s * 6, max(2, s)))
+        pygame.draw.rect(surface, bone, (cx, cy - s // 2, max(2, s), max(1, s // 2)))
+        pygame.draw.rect(surface, bone, (cx + s * 2, cy - s // 2, max(2, s), max(1, s // 2)))
+        pygame.draw.rect(surface, crimson, (cx + s * 2, cy + s // 2, max(2, s), s * 2))
+        pygame.draw.rect(surface, deep, (cx + s * 3, cy + s // 2, max(2, s), s))
+        pygame.draw.rect(surface, crimson, (cx + s * 4, cy + s // 2, max(2, s), s * 3))
+        pygame.draw.rect(surface, glow, (cx + s * 4, cy + s * 2, max(2, s), max(2, s)))
+        return
 
     if key_state == "throne_key":
         # Radiant antique-gold & electric-cyan royal Throne Key

@@ -124,7 +124,7 @@ class Sans(BaseBoss):
         self.sync_boxes()
 
     def _apply_initial_phase(self):
-        """Initialize Sans cleanly into the first phase in self.active_phases (e.g. Phase 2 on NORMAL)."""
+        """Initialize Sans cleanly into the first phase in self.active_phases."""
         first_phase = self.active_phases[0] if self.active_phases else 1
         self.phase = first_phase
         if first_phase >= 3:
@@ -1333,7 +1333,7 @@ class Sans(BaseBoss):
             self.screen_blackout_timer = max(0.0, self.screen_blackout_timer - dt)
 
         # Tier 2 (Phase 2): triggers ONLY if Phase 2 is in active_phases and not yet unlocked
-        # HELL ([1,2,3], max=30): <= 20 (2/3); HARD ([1,2], max=24): <= 12 (1/2); NORMAL ([2]): already Phase 2!
+        # HELL ([1,2,3], max=30): <= 20 (2/3); HARD ([1,2,3], max=24): <= 16 (2/3); NORMAL ([1,2], max=18): <= 9 (1/2)
         p2_threshold = (
             (self.max_stamina * 2.0 / 3.0)
             if 3 in self.active_phases
@@ -1348,7 +1348,7 @@ class Sans(BaseBoss):
         ):
             self._trigger_teleport_phase(vfx_group=vfx_group)
 
-        # Tier 3 (Phase 3 Final): triggers ONLY if Phase 3 is in active_phases (HELL only!)
+        # Tier 3 (Phase 3 Final): triggers ONLY if Phase 3 is in active_phases (HARD & HELL)
         if (
             3 in self.active_phases
             and not self.phase2_triggered

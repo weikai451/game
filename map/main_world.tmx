@@ -688,22 +688,25 @@
   </object>
   <object id="70" name="Merchant" x="3860" y="2640" width="40" height="64">
    <properties>
+    <property name="faces_left" type="bool" value="true"/>
     <property name="frames" type="int" value="6"/>
     <property name="npc_id" value="merchant"/>
     <property name="rows" type="int" value="2"/>
-    <property name="sprite" value="assets/npcs/hat_slime.png"/>
+    <property name="sprite" value="assets/npcs/merchant.png"/>
     <property name="type" value="shop"/>
    </properties>
   </object>
   <object id="69" name="Old Knight" x="4250" y="2640" width="40" height="64">
    <properties>
+    <property name="frames" type="int" value="6"/>
     <property name="npc_id" value="knight"/>
+    <property name="rows" type="int" value="1"/>
+    <property name="sprite" value="assets/npcs/knight.png"/>
     <property name="type" value="talk"/>
    </properties>
   </object>
   <object id="115" name="Librarian" x="912" y="1936" width="40" height="64">
    <properties>
-    <property name="faces_left" type="bool" value="true"/>
     <property name="frames" type="int" value="6"/>
     <property name="npc_id" value="librarian"/>
     <property name="rows" type="int" value="2"/>
@@ -713,16 +716,20 @@
   </object>
   <object id="116" name="Guard" x="4920" y="1248" width="40" height="64">
    <properties>
+    <property name="frames" type="int" value="6"/>
     <property name="npc_id" value="guard"/>
+    <property name="rows" type="int" value="2"/>
+    <property name="sprite" value="assets/npcs/guard.png"/>
     <property name="type" value="talk"/>
    </properties>
   </object>
   <object id="187" name="Merchant" x="3520" y="560" width="40" height="64">
    <properties>
+    <property name="faces_left" type="bool" value="true"/>
     <property name="frames" type="int" value="6"/>
     <property name="npc_id" value="merchant"/>
     <property name="rows" type="int" value="2"/>
-    <property name="sprite" value="assets/npcs/hat_slime.png"/>
+    <property name="sprite" value="assets/npcs/merchant.png"/>
     <property name="type" value="shop"/>
    </properties>
   </object>
@@ -735,7 +742,10 @@
   </object>
   <object id="219" name="Lift Keeper" x="6100" y="2640" width="40" height="64">
    <properties>
+    <property name="frames" type="int" value="6"/>
     <property name="npc_id" value="lift_keeper"/>
+    <property name="rows" type="int" value="1"/>
+    <property name="sprite" value="assets/npcs/lift_keeper.png"/>
     <property name="type" value="talk"/>
    </properties>
   </object>

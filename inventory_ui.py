@@ -219,6 +219,11 @@ class InventoryUI:
             k_name = "THRONE KEY"
             k_desc = "UNLOCKS THE THRONE ROOM"
             k_col = (242, 206, 118)
+        elif k_state == "flesh_key":
+            k_border = (230, 46, 77)
+            k_name = "FLESH KEY"
+            k_desc = "OPENS THE THRONE ROOM BY BLOOD"
+            k_col = (255, 118, 134)
         elif k_state == "unknown":
             k_border = (195, 68, 92)
             k_name = "??? KEY"
@@ -235,7 +240,7 @@ class InventoryUI:
         slot_r = pygame.Rect(key_box.x + 122, key_box.y + 10, 42, 42)
         pygame.draw.rect(screen, (16, 18, 30), slot_r, border_radius=3)
         pygame.draw.rect(screen, k_border, slot_r, 1, border_radius=3)
-        if k_state in ("unknown", "throne_key"):
+        if k_state in ("unknown", "throne_key", "flesh_key"):
             draw_key_icon(screen, k_state, slot_r.inflate(-6, -6), elapsed=self.elapsed)
             kn_s = self.name_font.render(k_name, False, k_col)
             kd_s = self.small_font.render(k_desc, False, (206, 214, 232))
