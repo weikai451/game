@@ -211,14 +211,6 @@
     <property name="target" value="boss2_arena.tmx"/>
    </properties>
   </object>
-  <object id="92" x="4992" y="1184" width="96" height="128">
-   <properties>
-    <property name="require_boss" value="boss4"/>
-    <property name="spawn_x" type="int" value="280"/>
-    <property name="spawn_y" type="int" value="592"/>
-    <property name="target" value="boss3_arena.tmx"/>
-   </properties>
-  </object>
   <object id="113" name="Vergil Rift" x="676" y="424" width="88" height="136">
    <properties>
     <property name="spawn_x" type="int" value="260"/>

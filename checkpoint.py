@@ -57,7 +57,7 @@ class Checkpoint:
         self.activated = True
         self.feedback_timer = 1.85
 
-    def draw(self, screen, camera_x, camera_y, font, is_active=False):
+    def draw(self, screen, camera_x, camera_y, font, is_active=False, show_prompt=True):
         """繪製檢查點像素石碑/靈魂營火與正上方的浮動互動小視窗"""
         if self.hidden:
             return
@@ -93,33 +93,39 @@ class Checkpoint:
             # 未點亮狀態：暗藍微光核心
             pygame.draw.rect(screen, (65, 110, 155), (sx - 2, sy - 30, 4, 12))
 
-        # 3. 若玩家位於互動範圍內 (或剛完成存檔)，於檢查點正上方繪製浮動小視窗
-        if self.can_interact or self.feedback_timer > 0.0:
-            prompt_y = self.rect.top - 10
-            if self.feedback_timer > 0.0:
-                draw_floating_prompt_box(
-                    screen,
-                    bx,
-                    prompt_y,
-                    camera_x,
-                    camera_y,
-                    "SAVED",
-                    font,
-                    border_color=(75, 255, 145),
-                    text_color=(180, 255, 205),
-                )
-            else:
-                draw_floating_prompt_box(
-                    screen,
-                    bx,
-                    prompt_y,
-                    camera_x,
-                    camera_y,
-                    "[E]",
-                    font,
-                    border_color=(90, 230, 255),
-                    text_color=(245, 252, 255),
-                )
+        if show_prompt:
+            self.draw_prompt(screen, camera_x, camera_y, font)
+
+    def draw_prompt(self, screen, camera_x, camera_y, font):
+        """繪製檢查點浮動互動提示框（於黑暗遮罩之後呼叫以確保始終清晰可見）"""
+        if self.hidden or not (self.can_interact or self.feedback_timer > 0.0):
+            return
+        bx = self.rect.centerx
+        prompt_y = self.rect.top - 10
+        if self.feedback_timer > 0.0:
+            draw_floating_prompt_box(
+                screen,
+                bx,
+                prompt_y,
+                camera_x,
+                camera_y,
+                "SAVED",
+                font,
+                border_color=(75, 255, 145),
+                text_color=(180, 255, 205),
+            )
+        else:
+            draw_floating_prompt_box(
+                screen,
+                bx,
+                prompt_y,
+                camera_x,
+                camera_y,
+                "[E]",
+                font,
+                border_color=(90, 230, 255),
+                text_color=(245, 252, 255),
+            )
 
     def draw_debug(self, screen, camera_x, camera_y, font=None, active=False):
         r = self.rect.move(-camera_x, -camera_y)

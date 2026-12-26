@@ -336,9 +336,7 @@ class NPC(pygame.sprite.Sprite):
         if self.can_interact:
             self.facing_right = player_rect.centerx >= self.rect.centerx
 
-    def draw(self, screen, camera_x, camera_y, font, show_prompt=True):
-        if not self.visible:
-            return
+    def _current_img_and_rect(self):
         seq = self.frames_right if self.facing_right else self.frames_left
         idx = int(self.anim_timer * self.fps) % len(seq) if len(seq) > 1 else 0
         img = seq[idx]
@@ -346,23 +344,37 @@ class NPC(pygame.sprite.Sprite):
         if self.npc_id == "old_king":
             # Ghostly floating bob + ethereal pulsing transparency
             bob = -6 + int(round(math.sin(self.anim_timer * 1.8) * 3.0))
+        img_rect = img.get_rect(midbottom=(self.rect.centerx, self.rect.bottom + bob))
+        return img, img_rect
+
+    def draw(self, screen, camera_x, camera_y, font, show_prompt=True):
+        if not self.visible:
+            return
+        img, img_rect = self._current_img_and_rect()
+        if self.npc_id == "old_king":
             img = img.copy()
             img.set_alpha(135 + int(35 * math.sin(self.anim_timer * 2.3)))
-        img_rect = img.get_rect(midbottom=(self.rect.centerx, self.rect.bottom + bob))
         screen.blit(img, img_rect.move(-camera_x, -camera_y))
 
-        if show_prompt and self.can_interact:
-            draw_floating_prompt_box(
-                screen,
-                self.rect.centerx,
-                min(self.rect.top, img_rect.top) - 10,
-                camera_x,
-                camera_y,
-                "[E]",
-                font,
-                border_color=(255, 215, 90) if self.npc_type == "shop" else (90, 230, 255),
-                text_color=(245, 252, 255),
-            )
+        if show_prompt:
+            self.draw_prompt(screen, camera_x, camera_y, font)
+
+    def draw_prompt(self, screen, camera_x, camera_y, font):
+        """Render floating '[E]' prompt box (call AFTER darkness overlays so it stays crisp)."""
+        if not self.visible or not self.can_interact:
+            return
+        _, img_rect = self._current_img_and_rect()
+        draw_floating_prompt_box(
+            screen,
+            self.rect.centerx,
+            min(self.rect.top, img_rect.top) - 10,
+            camera_x,
+            camera_y,
+            "[E]",
+            font,
+            border_color=(255, 215, 90) if self.npc_type == "shop" else (90, 230, 255),
+            text_color=(245, 252, 255),
+        )
 
     def draw_debug(self, screen, camera_x, camera_y):
         if not self.visible:

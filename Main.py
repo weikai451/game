@@ -141,6 +141,7 @@ from minimap import Minimap
 from throne_room import ThroneRoom
 from ruins_fx import RuinsAmbience
 from throne_fx import ThroneAmbience
+from viewport import ViewportScaler, enable_windows_dpi_awareness
 from endings import (
     EndingCutsceneController,
     determine_ending_route,
@@ -258,10 +259,18 @@ CAMERA_FOLLOW_Y = 6.0
 
 class Game:
     def __init__(self):
+        enable_windows_dpi_awareness()
         pygame.init()
-        self.screen = pygame.display.set_mode(
-            (WIDTH, HEIGHT), pygame.RESIZABLE | pygame.SCALED
+        self.window_surface = pygame.display.set_mode(
+            (WIDTH, HEIGHT), pygame.RESIZABLE
         )
+        # Fixed logical 1280x720 virtual canvas: ALL world, lighting, HUD, modals, and endings render here!
+        self.screen = pygame.Surface((WIDTH, HEIGHT))
+        self.virtual_surface = self.screen
+        self.viewport = ViewportScaler(WIDTH, HEIGHT, mode="fit")
+        self.viewport.update_window_size(*self.window_surface.get_size())
+        self._is_fullscreen = False
+        self._windowed_size = (WIDTH, HEIGHT)
         pygame.display.set_caption("INDIE CROSS")
         self._disable_windows_ime()
         self.clock = pygame.time.Clock()
@@ -541,6 +550,118 @@ class Game:
                     ctypes.windll.imm32.ImmAssociateContext(hwnd, 0)
             except (OSError, AttributeError, pygame.error) as exc:
                 print(f"[Main] Warning: Windows IME detach failed: {exc}")
+
+    # ------------------------------------------------------------------
+    # Resizable Window Viewport, F11 Fullscreen & Mouse Coordinate Mapping
+    # ------------------------------------------------------------------
+    def window_to_virtual(self, pos):
+        """Convert OS window `(wx, wy)` -> logical `(vx, vy, inside_viewport)`."""
+        return self.viewport.window_to_virtual(pos)
+
+    def get_virtual_mouse_pos(self):
+        """Return current mouse position mapped & clamped to the 1280x720 logical canvas."""
+        vx, vy, _ = self.viewport.window_to_virtual(pygame.mouse.get_pos())
+        return (vx, vy)
+
+    def _remap_mouse_event(self, event):
+        """
+        Remap OS window mouse events (`MOUSEMOTION`, `MOUSEBUTTONDOWN`, `MOUSEBUTTONUP`)
+        into fixed 1280x720 logical coordinates.
+        Returns None for `MOUSEBUTTONDOWN` landing inside `#07080F` letterbox bars so
+        black-bar clicks never trigger buttons, slashes, or bow draws.
+        """
+        if not hasattr(event, "pos"):
+            return event
+        vx, vy, inside = self.viewport.window_to_virtual(event.pos)
+        if event.type == pygame.MOUSEBUTTONDOWN and not inside:
+            return None
+        data = dict(event.dict)
+        data["pos"] = (vx, vy)
+        if "rel" in data and data["rel"] is not None:
+            rx, ry = data["rel"]
+            sx = self.viewport.scale_x if self.viewport.scale_x > 0.0 else 1.0
+            sy = self.viewport.scale_y if self.viewport.scale_y > 0.0 else 1.0
+            data["rel"] = (int(round(rx / sx)), int(round(ry / sy)))
+        return pygame.event.Event(event.type, data)
+
+    def _handle_window_resize(self, win_w, win_h):
+        """Synchronize viewport state after OS VIDEORESIZE / WINDOWSIZECHANGED without resetting audio/state."""
+        w = int(win_w) if win_w is not None else 0
+        h = int(win_h) if win_h is not None else 0
+        cur_surf = pygame.display.get_surface()
+        if cur_surf is not None:
+            self.window_surface = cur_surf
+        if w < 10 or h < 10:
+            self.viewport.set_minimized(True)
+            self._transition_dt_guard = True
+            return
+        if not self._is_fullscreen:
+            self._windowed_size = (w, h)
+        self.viewport.update_window_size(w, h)
+        self._transition_dt_guard = True
+
+    def resize_window(self, win_w, win_h):
+        """Programmatically resize the OS display window (safe for extreme tiny/0x0 sizes)."""
+        w = int(win_w) if win_w is not None else 0
+        h = int(win_h) if win_h is not None else 0
+        if w < 10 or h < 10:
+            self.viewport.update_window_size(w, h)
+            self._transition_dt_guard = True
+            return
+        flags = pygame.FULLSCREEN if self._is_fullscreen else pygame.RESIZABLE
+        try:
+            self.window_surface = pygame.display.set_mode((w, h), flags)
+        except pygame.error as exc:
+            print(f"[Viewport] Warning: set_mode({w}x{h}) failed: {exc}")
+        if not self._is_fullscreen:
+            self._windowed_size = (w, h)
+        actual_w, actual_h = self.window_surface.get_size() if self.window_surface is not None else (w, h)
+        self.viewport.update_window_size(actual_w, actual_h)
+        self._transition_dt_guard = True
+
+    def toggle_fullscreen(self):
+        """Toggle F11 fullscreen <-> resizable windowed mode while preserving game state & audio."""
+        if self.state == State.MENU and self.in_menu_name:
+            return
+        if not self._is_fullscreen:
+            cur_w, cur_h = (
+                self.window_surface.get_size()
+                if self.window_surface is not None
+                else self._windowed_size
+            )
+            if cur_w >= 320 and cur_h >= 180:
+                self._windowed_size = (cur_w, cur_h)
+            target_size = (WIDTH, HEIGHT)
+            try:
+                desktops = pygame.display.get_desktop_sizes()
+                if desktops and desktops[0][0] >= 320 and desktops[0][1] >= 180:
+                    target_size = (int(desktops[0][0]), int(desktops[0][1]))
+            except (pygame.error, AttributeError) as exc:
+                print(f"[Viewport] Warning: get_desktop_sizes unavailable: {exc}")
+            try:
+                self.window_surface = pygame.display.set_mode(target_size, pygame.FULLSCREEN)
+                self._is_fullscreen = True
+            except pygame.error as exc:
+                print(f"[Viewport] Warning: FULLSCREEN failed ({exc}), trying NOFRAME fallback.")
+                try:
+                    self.window_surface = pygame.display.set_mode(target_size, pygame.NOFRAME)
+                    self._is_fullscreen = True
+                except pygame.error as exc2:
+                    print(f"[Viewport] Warning: NOFRAME fallback failed ({exc2}), staying windowed.")
+        else:
+            rw, rh = self._windowed_size
+            rw = max(320, int(rw))
+            rh = max(180, int(rh))
+            try:
+                self.window_surface = pygame.display.set_mode((rw, rh), pygame.RESIZABLE)
+                self._is_fullscreen = False
+            except pygame.error as exc:
+                print(f"[Viewport] Warning: returning to windowed {rw}x{rh} failed: {exc}")
+        if self.window_surface is not None:
+            self.viewport.update_window_size(*self.window_surface.get_size())
+        self._transition_dt_guard = True
+        if not self.in_menu_name:
+            self._disable_windows_ime()
 
     # ------------------------------------------------------------------
     # Map, Floor Height Lookup, Checkpoints, Portals & Enemy Reset
@@ -3742,12 +3863,51 @@ class Game:
                     self.state = State.PLAYING
 
     def handle_events(self):
+        _ev_focus = getattr(pygame, "WINDOWFOCUSGAINED", -1)
+        _ev_min = getattr(pygame, "WINDOWMINIMIZED", -1)
+        _ev_rest = getattr(pygame, "WINDOWRESTORED", -1)
+        _ev_exp = getattr(pygame, "WINDOWEXPOSED", -1)
+        _ev_size = getattr(pygame, "WINDOWSIZECHANGED", -1)
+        _ev_resz = getattr(pygame, "WINDOWRESIZED", -1)
+
         for event in pygame.event.get():
             if event.type == pygame.QUIT:
                 self.running = False
-            elif event.type == getattr(pygame, "WINDOWFOCUSGAINED", -1):
+                continue
+            if event.type == _ev_focus:
                 if not self.in_menu_name:
                     self._disable_windows_ime()
+                continue
+            if event.type == _ev_min:
+                self.viewport.set_minimized(True)
+                self._transition_dt_guard = True
+                continue
+            if event.type in (_ev_rest, _ev_exp):
+                cur_surf = pygame.display.get_surface()
+                if cur_surf is not None:
+                    self.window_surface = cur_surf
+                    self.viewport.update_window_size(*cur_surf.get_size())
+                self._transition_dt_guard = True
+                continue
+            if event.type == pygame.VIDEORESIZE:
+                ev_w = getattr(event, "w", None)
+                ev_h = getattr(event, "h", None)
+                if ev_w is None or ev_h is None:
+                    sz = getattr(event, "size", (0, 0))
+                    ev_w, ev_h = sz[0], sz[1]
+                self._handle_window_resize(ev_w, ev_h)
+                continue
+            if event.type in (_ev_size, _ev_resz):
+                self._handle_window_resize(getattr(event, "x", 0), getattr(event, "y", 0))
+                continue
+            if event.type == pygame.KEYDOWN and event.key == pygame.K_F11:
+                if not (self.state == State.MENU and self.in_menu_name):
+                    self.toggle_fullscreen()
+                continue
+            if event.type in (pygame.MOUSEMOTION, pygame.MOUSEBUTTONDOWN, pygame.MOUSEBUTTONUP):
+                event = self._remap_mouse_event(event)
+                if event is None:
+                    continue
 
             if self.menu_fade_active:
                 continue
@@ -5006,7 +5166,7 @@ class Game:
             self.player.settle_locked_physics(raw_dt, self.game_map.width)
         else:
             if self.player.is_drawing_bow:
-                self.player.update_bow_aim(self.screen_to_world(*pygame.mouse.get_pos()))
+                self.player.update_bow_aim(self.screen_to_world(*self.get_virtual_mouse_pos()))
             self.player.update(
                 dt=scaled_dt,
                 raw_dt=raw_dt,
@@ -5490,7 +5650,7 @@ class Game:
         else:
             self._sans_walkin_target_x = None
             if self.player.is_drawing_bow:
-                self.player.update_bow_aim(self.screen_to_world(*pygame.mouse.get_pos()))
+                self.player.update_bow_aim(self.screen_to_world(*self.get_virtual_mouse_pos()))
             self.player.update(
                 dt=scaled_dt,
                 raw_dt=raw_dt,
@@ -6048,6 +6208,7 @@ class Game:
                     self.camera_y,
                     self.font_prompt,
                     is_active=(cp is self.active_checkpoint),
+                    show_prompt=False,
                 )
             if self.torch_stand is not None:
                 self.torch_stand.draw(
@@ -6057,14 +6218,20 @@ class Game:
                     self.font_prompt,
                     self.player,
                 )
-            show_npc_prompt = not self.dialogue_box.active and self._can_talk_to_npcs()
+            show_npc_prompt = (
+                not self.dialogue_box.active
+                and not self.shop.active
+                and not self.waygate_modal.active
+                and not self.altar_modal.active
+                and self._can_talk_to_npcs()
+            )
             for npc in self.npcs:
                 npc.draw(
                     self.world_surface,
                     self.camera_x,
                     self.camera_y,
                     self.font_prompt,
-                    show_prompt=show_npc_prompt,
+                    show_prompt=False,
                 )
             if not self.is_tutorial:
                 for trigger in self.triggers:
@@ -6335,8 +6502,30 @@ class Game:
                     elapsed=pygame.time.get_ticks() * 0.001,
                 )
 
-            # 7c. Floating Portal Prompts ([E] ENTER, [E] RETURN TO 1F, [E] RETURN, [S + SPACE])
-            # Drawn AFTER sewer darkness overlay so prompts remain crisp with or without TORCH!
+            # 7c. Floating Portal, NPC & Checkpoint Prompts ([E], [E] ENTER, [E] RETURN TO 1F, [S + SPACE])
+            # Drawn AFTER sewer & 2F darkness overlays so prompts remain crisp with or without TORCH!
+            if (
+                not self.dialogue_box.active
+                and not self.waygate_modal.active
+                and not self.altar_modal.active
+                and not self.shop.active
+                and not self.save_panel_open
+            ):
+                for cp in self.checkpoints:
+                    cp.draw_prompt(
+                        self.world_surface,
+                        self.camera_x,
+                        self.camera_y,
+                        self.font_prompt,
+                    )
+                if show_npc_prompt:
+                    for npc in self.npcs:
+                        npc.draw_prompt(
+                            self.world_surface,
+                            self.camera_x,
+                            self.camera_y,
+                            self.font_prompt,
+                        )
             if (
                 not self.is_tutorial
                 and not self.dialogue_box.active
@@ -6761,7 +6950,8 @@ class Game:
         # Topmost transition overlay (Pixelated Iris Wipe or Respawn Fade)
         self.transition.draw(self.screen)
 
-        pygame.display.flip()
+        if self.viewport.present(self.screen, self.window_surface):
+            pygame.display.flip()
 
     def run(self):
         try:
