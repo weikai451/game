@@ -141,6 +141,9 @@ from minimap import Minimap
 from throne_room import ThroneRoom
 from ruins_fx import RuinsAmbience
 from throne_fx import ThroneAmbience
+from ambient import CaveAmbience
+from chapel import ChapelAmbience, ChapelReward
+from screen_fx import ScreenFX
 from viewport import ViewportScaler, enable_windows_dpi_awareness
 from endings import (
     EndingCutsceneController,
@@ -489,6 +492,9 @@ class Game:
         self.dark_areas = []
         self.ruins_fx = RuinsAmbience()
         self.throne_fx = ThroneAmbience()
+        self.cave_fx = CaveAmbience()      # 地下室：灰塵 + 螢火蟲
+        self.chapel_fx = ChapelAmbience()  # 教堂地圖（zone=light_shaft）：窗光、灰塵、碎玻璃、勝利金光
+        self.chapel_screen_fx = ScreenFX() # 只給 chapel_fx 用的壓暗 / 閃光（震動、頓幀仍用原本的）
         self._throne_door_player_x = 0.0
         self.throne_door_interact_rect = pygame.Rect(
             int(THRONE_DOOR_DEFAULT_RECT.left) - 24,
@@ -2300,6 +2306,8 @@ class Game:
         """
         self.dark_areas = []
         self.dark_overlay.reset()
+        self.cave_fx.reset()
+        self._load_chapel_fx()
         if not self.is_main_world() or self.game_map is None:
             self.ruins_fx.load((), (), None)
             self.throne_fx.load((), None, ())
@@ -2343,6 +2351,13 @@ class Game:
                 focus = (float(pr.centerx), float(pr.centery))
                 break
         self.throne_fx.load(corrupt_areas, focus, storm_areas)
+
+    def _load_chapel_fx(self):
+        """教堂窗光：只有放了 zone=light_shaft 的地圖才有（例如 boss2_arena）。"""
+        zd = getattr(self.game_map, "zones_data", []) or []
+        light_shafts = [pygame.Rect(d["rect"]) for d in zd if d.get("zone") == "light_shaft"]
+        self.chapel_screen_fx.reset()
+        self.chapel_fx.load(light_shafts, self.game_map)
 
     def _get_story_flags(self):
         return {
@@ -5100,6 +5115,9 @@ class Game:
         self.dark_areas = []
         self.ruins_fx.load((), (), None)
         self.throne_fx.load((), None, ())
+        self.cave_fx.reset()
+        self.chapel_fx.load((), None)
+        self.chapel_screen_fx.reset()
         self.flashlight.set_fade(0.0)
 
         self.final_sans_ally = SansAlly(start_x=340.0, floor_y=FINAL_ARENA_FLOOR_Y)
@@ -5689,6 +5707,17 @@ class Game:
                 player=self.player,
                 on_shake=_storm_shake,
             )
+        if self.is_basement():
+            self.cave_fx.update(raw_dt, self.camera_x, self.camera_y, WIDTH, HEIGHT)
+        if self.chapel_fx.active:
+            self.chapel_screen_fx.update(raw_dt)
+            self.chapel_fx.update(
+                scaled_dt,
+                self.boss,
+                [ChapelReward(drop) for drop in self.charm_drops],
+                fx=self.chapel_screen_fx,
+                player=self.player,
+            )
         if self.torch_stand is not None:
             self.torch_stand.update(raw_dt, self.player)
         if self.blood_altar is not None:
@@ -6254,6 +6283,10 @@ class Game:
                 self.parry_dim_overlay.fill((10, 16, 36, max(25, min(255, dim_alpha))))
                 self.world_surface.blit(self.parry_dim_overlay, (0, 0))
 
+            # 3a. 教堂：Boss 大招蓄力時壓暗背景（在角色之下）
+            if self.chapel_fx.active:
+                self.chapel_screen_fx.draw_dim(self.world_surface)
+
             # 3b. Layer 1 Background Distortion VFX (behind characters, e.g. Vergil Judgement Cut End)
             for vfx in self.vfx_group:
                 if hasattr(vfx, "draw_background_layer"):
@@ -6423,11 +6456,18 @@ class Game:
                     self.font_prompt,
                 )
 
+            # 6d. 教堂：窗光、灰塵、第 2 階段光點、碎玻璃、勝利金光、碎窗閃光
+            if self.chapel_fx.active:
+                self.chapel_fx.draw(self.world_surface, self.camera_x, self.camera_y)
+                self.chapel_screen_fx.draw_flash(self.world_surface)
+
             # 7. Draw black radial manga speed lines during Perfect Parry
             self.draw_parry_speed_lines(self.world_surface)
 
             # 7b. Sewer-only Darkness Overlay (world_surface only -> ALWAYS below HUD, Inventory & Debug UI!)
             if (self.is_basement() or self.flashlight.fade_alpha > 0.01) and not self.debug_mode:
+                if self.is_basement():      # 灰塵在黑幕下面：只有光照到的地方看得到
+                    self.cave_fx.draw_dust(self.world_surface, self.camera_x, self.camera_y)
                 for pit in self.acid_pits:
                     pit.register_ambient_glow(self.flashlight, self.camera_x, self.camera_y)
                 for cp in self.checkpoints:
@@ -6465,6 +6505,8 @@ class Game:
                     shake_dy,
                     getattr(self, "_last_dt", 1 / 60),
                 )
+                if self.is_basement():      # 螢火蟲在黑幕上面：自己會發光
+                    self.cave_fx.draw_fireflies(self.world_surface, self.camera_x, self.camera_y)
                 # Render glowing red Bat eyes cleanly above the sewer darkness overlay!
                 for mob in self.regular_enemies:
                     if mob.alive() and hasattr(mob, "draw_glow"):
