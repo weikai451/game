@@ -60,6 +60,7 @@ class AudioManager:
         "menu_theme": (("menu_theme",), 0.35),
         "tutorial_theme": (("tutorial_theme",), 0.30),
         "world_theme": (("world_theme",), 0.56),
+        "basement_theme": (("basement_theme",), 0.22),  # 地下室：Crystal Cave - cynicmusic (CC0)
         "bgm_rift_enforcer": (("rift_enforcer_theme",), 0.38),
         "sans_theme": (("sans_theme",), 0.32),
         "vergil_theme": (("vergil_theme",), 0.40),

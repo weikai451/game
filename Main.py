@@ -4895,7 +4895,7 @@ class Game:
         self.screen_shake_intensity = max(self.screen_shake_intensity, intensity)
 
     def _sync_ambient_bgm(self):
-        """Manage M1 (menu_theme), M2 (tutorial_theme) & M3 (world_theme) without ever overriding Boss BGMs."""
+        """Manage M1 (menu_theme), M2 (tutorial_theme), M3 (world_theme) & M4 (basement_theme) without ever overriding Boss BGMs."""
         cur = self.audio.current_bgm
         if self.state == State.MENU:
             if self.menu_fade_active:
@@ -4933,8 +4933,14 @@ class Game:
                 self.audio.stop_bgm(fadeout_ms=450)
             return
 
+        # 地下室（下水道）背景音樂：assets/audio/basement_theme（Crystal Cave - cynicmusic, CC0）
+        if self.is_basement():
+            if cur not in ("basement_theme", "sans_theme", "vergil_theme", "bgm_mohg", "bgm_rift_enforcer", "bgm_final_battle"):
+                self.audio.play_bgm("basement_theme", loops=-1)
+            return
+
         # Leaving main_world / tutorial into Sewer, Vestibule or Boss Arenas -> fade out ambient exploration BGM
-        if cur in ("world_theme", "tutorial_theme", "menu_theme"):
+        if cur in ("world_theme", "tutorial_theme", "menu_theme", "basement_theme"):
             self.audio.stop_bgm(fadeout_ms=650)
         if cur == "bgm_rift_enforcer" and not self.is_vestibule():
             self.audio.stop_bgm(fadeout_ms=650)
