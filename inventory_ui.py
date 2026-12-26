@@ -20,7 +20,7 @@ class InventoryUI:
         self.open_flag = False
         self.selected_idx = 0
         self.elapsed = 0.0
-        self.cols = 4
+        self.cols = 5
 
         self.title_font = get_pixel_font(38)
         self.label_font = get_pixel_font(18)
@@ -69,12 +69,12 @@ class InventoryUI:
 
     def _grid_cell_rect(self, idx):
         panel = self._panel_rect()
-        cw, ch, gap = 86, 86, 20
+        cw, ch, gap = 76, 76, 16
         total_w = self.cols * cw + (self.cols - 1) * gap
         start_x = panel.centerx - total_w // 2
         row = idx // self.cols
         col = idx % self.cols
-        return pygame.Rect(start_x + col * (cw + gap), panel.y + 236 + row * (ch + gap), cw, ch)
+        return pygame.Rect(start_x + col * (cw + gap), panel.y + 240 + row * (ch + gap), cw, ch)
 
     def _visible_charm_ids(self):
         # Show all registered charms (locked if not yet owned), padded visually to 4 slots min

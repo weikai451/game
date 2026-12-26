@@ -652,17 +652,22 @@ class SaveSlotMenu:
                 pygame.draw.polygon(screen, star_col, pts)
                 pygame.draw.circle(screen, self.white, (star_cx, star_cy), 2)
 
-            # Slot label
+            # Slot label + Player Name (persisted per save slot)
             slot_col = self.white if enabled else self.dim
             if status == "CORRUPTED":
                 slot_col = (255, 135, 150)
             slot_lbl = self.slot_font.render(f"SLOT {sid}", False, slot_col)
-            screen.blit(slot_lbl, (card.x + 26, card.y + 22))
+            screen.blit(slot_lbl, (card.x + 26, card.y + 18))
 
-            # Active slot marker in SAVE mode
+            # Active slot marker in SAVE mode (sits cleanly beside SLOT N)
             if self.mode == "SAVE" and sid == self.active_slot_id:
                 tag = self.small_font.render("ACTIVE", False, self.cyan)
-                screen.blit(tag, (card.x + 26, card.y + 62))
+                screen.blit(tag, (card.x + 124, card.y + 24))
+
+            if status == "VALID":
+                pname = str(entry.get("player_name", "TRAVELER") or "TRAVELER")[:12]
+                pn_surf = self.small_font.render(pname, False, (245, 224, 148) if enabled else self.dim)
+                screen.blit(pn_surf, (card.x + 26, card.y + 58))
 
             if status == "EMPTY":
                 empty_surf = self.slot_font.render("EMPTY", False, self.dim)
@@ -873,3 +878,187 @@ class DifficultyMenu:
             (130, 142, 168),
         )
         screen.blit(hint, hint.get_rect(center=(WIDTH // 2, 608)))
+
+
+class NameInputMenu:
+    """
+    Minimalist INDIE CROSS Pre-Game Player Name Input Panel (A1 charset: A-Za-z0-9 _-, 1..12 chars):
+      - Translucent abyssal void panel (#07080F) with cyan/crimson pixel rules & blinking caret
+      - Uses pygame.TEXTINPUT + KEYDOWN (Backspace / Enter / ESC / TAB->TRAVELER)
+      - Rejects empty / whitespace-only names with brief crimson warning
+      - Returns: ("CONFIRM", cleaned_name) | ("BACK", None) | None
+    """
+
+    MAX_LEN = 12
+    ALLOWED_EXTRA = frozenset(" _-")
+
+    def __init__(self):
+        self.text = ""
+        self.elapsed = 0.0
+        self.error_timer = 0.0
+        self.error_msg = ""
+        self.hover_btn = None  # "CONFIRM" | "BACK" | None
+        self.title_font = get_pixel_font(40)
+        self.input_font = get_pixel_font(34)
+        self.btn_font = get_pixel_font(22)
+        self.small_font = get_pixel_font(15)
+        self.cyan = (0, 216, 255)
+        self.crimson = (230, 46, 77)
+        self.white = (242, 248, 255)
+        self.dim = (118, 126, 150)
+
+    def open(self, initial_text=""):
+        self.text = self._filter_chars(str(initial_text or ""))[: self.MAX_LEN]
+        self.elapsed = 0.0
+        self.error_timer = 0.0
+        self.error_msg = ""
+        self.hover_btn = None
+
+    @classmethod
+    def _filter_chars(cls, s):
+        out = []
+        for ch in s:
+            if ch.isascii() and (ch.isalnum() or ch in cls.ALLOWED_EXTRA):
+                out.append(ch)
+        return "".join(out)
+
+    def _box_rects(self):
+        panel = pygame.Rect((WIDTH - 560) // 2, 224, 560, 252)
+        field = pygame.Rect(panel.x + 56, panel.y + 62, panel.width - 112, 62)
+        confirm_r = pygame.Rect(panel.centerx - 166, panel.bottom - 72, 150, 44)
+        back_r = pygame.Rect(panel.centerx + 16, panel.bottom - 72, 150, 44)
+        return panel, field, confirm_r, back_r
+
+    def update(self, dt):
+        self.elapsed += dt
+        if self.error_timer > 0.0:
+            self.error_timer = max(0.0, self.error_timer - dt)
+
+    def _try_confirm(self):
+        cleaned = self.text.strip()[: self.MAX_LEN]
+        if not cleaned:
+            self.error_msg = "NAME CANNOT BE EMPTY"
+            self.error_timer = 1.6
+            get_audio().play_sfx("block")
+            return None
+        get_audio().play_sfx("sheathe")
+        return ("CONFIRM", cleaned)
+
+    def handle_event(self, event):
+        _, _, confirm_r, back_r = self._box_rects()
+
+        if event.type == pygame.TEXTINPUT:
+            raw_text = getattr(event, "text", "")
+            # Filter control characters and enforce A1 charset (A-Za-z0-9 _-)
+            filtered = self._filter_chars(raw_text)
+            if filtered and len(self.text) < self.MAX_LEN:
+                room = self.MAX_LEN - len(self.text)
+                self.text += filtered[:room]
+                self.error_timer = 0.0
+                get_audio().play_sfx("prompt_pop")
+            return None
+
+        if event.type == pygame.KEYDOWN:
+            # Control keys ONLY — character insertion is handled exclusively by pygame.TEXTINPUT
+            # so SDL2 KEYDOWN(unicode) + TEXTINPUT(text) never double-appends a character.
+            if event.key == pygame.K_ESCAPE:
+                get_audio().play_sfx("prompt_pop")
+                return ("BACK", None)
+            if event.key in (pygame.K_RETURN, pygame.K_KP_ENTER):
+                return self._try_confirm()
+            if event.key == pygame.K_BACKSPACE:
+                if self.text:
+                    self.text = self.text[:-1]
+                    get_audio().play_sfx("prompt_pop")
+                return None
+            if event.key == pygame.K_TAB and not self.text.strip():
+                self.text = "TRAVELER"
+                self.error_timer = 0.0
+                get_audio().play_sfx("prompt_pop")
+                return None
+            return None
+
+        if event.type == pygame.MOUSEMOTION:
+            if confirm_r.collidepoint(event.pos):
+                self.hover_btn = "CONFIRM"
+            elif back_r.collidepoint(event.pos):
+                self.hover_btn = "BACK"
+            else:
+                self.hover_btn = None
+            return None
+
+        if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+            if confirm_r.collidepoint(event.pos):
+                return self._try_confirm()
+            if back_r.collidepoint(event.pos):
+                get_audio().play_sfx("prompt_pop")
+                return ("BACK", None)
+
+        return None
+
+    def draw(self, screen):
+        heading = "ENTER YOUR NAME"
+        red_s = self.title_font.render(heading, False, self.crimson)
+        cyan_s = self.title_font.render(heading, False, self.cyan)
+        main_s = self.title_font.render(heading, False, self.white)
+        screen.blit(red_s, red_s.get_rect(center=(WIDTH // 2 - 3, 146 + 2)))
+        screen.blit(cyan_s, cyan_s.get_rect(center=(WIDTH // 2 + 3, 146 + 2)))
+        screen.blit(main_s, main_s.get_rect(center=(WIDTH // 2, 146)))
+
+        panel, field, confirm_r, back_r = self._box_rects()
+        bg = pygame.Surface(panel.size, pygame.SRCALPHA)
+        bg.fill((7, 8, 15, 232))
+        screen.blit(bg, panel.topleft)
+        pygame.draw.rect(screen, self.cyan, panel, 2, border_radius=4)
+        pygame.draw.line(screen, self.crimson, (panel.x + 24, panel.y + 8), (panel.right - 24, panel.y + 8), 1)
+        pygame.draw.line(screen, self.crimson, (panel.x + 24, panel.bottom - 8), (panel.right - 24, panel.bottom - 8), 1)
+
+        # Input field
+        field_border = self.crimson if self.error_timer > 0.0 else self.cyan
+        pygame.draw.rect(screen, (13, 17, 30), field, border_radius=3)
+        pygame.draw.rect(screen, field_border, field, 2, border_radius=3)
+
+        display_str = self.text
+        if display_str:
+            txt_surf = self.input_font.render(display_str, False, self.white)
+            txt_rect = txt_surf.get_rect(center=field.center)
+            screen.blit(txt_surf, txt_rect)
+            caret_x = txt_rect.right + 4
+        else:
+            ph_surf = self.btn_font.render("TRAVELER", False, (68, 76, 98))
+            screen.blit(ph_surf, ph_surf.get_rect(center=field.center))
+            caret_x = field.centerx
+
+        # Crisp blinking pixel block cursor
+        if int(self.elapsed * 2.2) % 2 == 0 and len(self.text) < self.MAX_LEN:
+            pygame.draw.rect(screen, self.cyan, (min(field.right - 14, caret_x), field.y + 14, 4, field.height - 28))
+
+        # Character count or validation feedback
+        if self.error_timer > 0.0 and self.error_msg:
+            err_s = self.small_font.render(self.error_msg, False, self.crimson)
+            screen.blit(err_s, err_s.get_rect(center=(panel.centerx, field.bottom + 24)))
+        else:
+            cnt_s = self.small_font.render(
+                f"{len(self.text)} / {self.MAX_LEN}   [TAB] DEFAULT: TRAVELER",
+                False,
+                (140, 152, 178),
+            )
+            screen.blit(cnt_s, cnt_s.get_rect(center=(panel.centerx, field.bottom + 24)))
+
+        # CONFIRM / BACK buttons
+        for key, label, rect, accent in (
+            ("CONFIRM", "CONFIRM", confirm_r, self.cyan),
+            ("BACK", "BACK", back_r, self.crimson),
+        ):
+            hot = self.hover_btn == key
+            pygame.draw.rect(screen, (20, 30, 50) if hot else (12, 15, 26), rect, border_radius=3)
+            pygame.draw.rect(screen, accent if hot else (66, 76, 100), rect, 2, border_radius=3)
+            b_surf = self.btn_font.render(label, False, self.white if hot else (175, 185, 206))
+            screen.blit(b_surf, b_surf.get_rect(center=rect.center))
+
+        hint = self.small_font.render(
+            "[ENTER] START   [BACKSPACE] DELETE   [ESC] BACK",
+            False,
+            (130, 142, 168),
+        )
+        screen.blit(hint, hint.get_rect(center=(WIDTH // 2, 548)))

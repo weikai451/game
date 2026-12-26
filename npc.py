@@ -16,7 +16,11 @@ NPC_DIALOGUE = {
         (lambda f: f.get("vergil_defeated"), [
             "* The throne is free at last. Thank you, traveler.",
         ]),
-        (lambda f: f.get("sans_defeated"), [
+        (lambda f: f.get("sans_spared") and not f.get("sans_defeated"), [
+            "* The Judgement Hall guardian let you pass unscathed.",
+            "* Take the eastern lift up to the 4F Throne Room to face Vergil.",
+        ]),
+        (lambda f: f.get("sans_resolved") or f.get("sans_defeated"), [
             "* The Judgement Hall guardian has fallen.",
             "* Take the eastern lift up to the 4F Throne Room to face Vergil.",
         ]),
@@ -36,7 +40,7 @@ NPC_DIALOGUE = {
         ]),
     ],
     "knight": [
-        (lambda f: f.get("sans_defeated"), [
+        (lambda f: f.get("sans_resolved") or f.get("sans_defeated") or f.get("sans_spared"), [
             "* The sewer hatch below is unsealed now.",
             "* Stand over the opening and press [S + SPACE] to descend.",
         ]),

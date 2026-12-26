@@ -34,6 +34,17 @@ SAVES_DIR = Path(__file__).resolve().parent / "saves"
 SETTINGS_FILE = SAVES_DIR / "settings.json"
 
 
+DEFAULT_PLAYER_NAME = "TRAVELER"
+
+
+def normalize_player_name(raw_name: Any) -> str:
+    """Clean player name (strip & clamp 1..12 chars), falling back to TRAVELER."""
+    if not isinstance(raw_name, str):
+        return DEFAULT_PLAYER_NAME
+    cleaned = raw_name.strip()[:12]
+    return cleaned if cleaned else DEFAULT_PLAYER_NAME
+
+
 def slot_path(slot_id: int) -> Path:
     sid = int(slot_id)
     if sid not in SLOT_IDS:
@@ -162,10 +173,37 @@ def load_slot(slot_id: int) -> Tuple[str, Optional[Dict[str, Any]]]:
         return STATUS_CORRUPTED, None
     # Backward compatibility: legacy saves default missing fields cleanly without crashing
     data["difficulty"] = normalize_difficulty(data.get("difficulty", DEFAULT_DIFFICULTY))
+    p_sec = data.get("player")
+    if isinstance(p_sec, dict):
+        p_name = normalize_player_name(p_sec.get("player_name", data.get("player_name")))
+        p_sec["player_name"] = p_name
+        data["player_name"] = p_name
     world = data.get("world")
     if isinstance(world, dict):
         if "miniboss_defeated" not in world:
             world["miniboss_defeated"] = False
+        if "slimes_killed" not in world:
+            world["slimes_killed"] = 0
+        else:
+            try:
+                world["slimes_killed"] = max(0, int(world["slimes_killed"]))
+            except Exception:
+                world["slimes_killed"] = 0
+        if "sans_spared" not in world:
+            world["sans_spared"] = False
+        else:
+            world["sans_spared"] = bool(world["sans_spared"])
+        for list_key in ("opened_chests", "broken_zones", "lit_torches", "cleared_ambushes"):
+            raw_list = world.get(list_key)
+            if isinstance(raw_list, list):
+                world[list_key] = [str(x) for x in raw_list]
+            else:
+                world[list_key] = []
+        raw_wf = world.get("world_flags")
+        if isinstance(raw_wf, dict):
+            world["world_flags"] = {str(k): bool(v) for k, v in raw_wf.items()}
+        else:
+            world["world_flags"] = {}
         if "mohg_defeated" not in world:
             bd = world.get("boss_defeated")
             world["mohg_defeated"] = bool(bd.get("mohg", False)) if isinstance(bd, dict) else False
@@ -251,6 +289,9 @@ def list_slots() -> List[Dict[str, Any]]:
                     "slot_id": sid,
                     "status": STATUS_VALID,
                     "data": data,
+                    "player_name": normalize_player_name(
+                        player.get("player_name", data.get("player_name"))
+                    ),
                     "difficulty": normalize_difficulty(data.get("difficulty", DEFAULT_DIFFICULTY)),
                     "area_label": format_area_label(player.get("map_path", "")),
                     "cp_label": cp_label,
@@ -269,6 +310,7 @@ def list_slots() -> List[Dict[str, Any]]:
                     "slot_id": sid,
                     "status": status,
                     "data": None,
+                    "player_name": "",
                     "difficulty": DEFAULT_DIFFICULTY,
                     "area_label": "",
                     "cp_label": "",

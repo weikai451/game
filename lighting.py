@@ -271,3 +271,181 @@ class FlashlightOverlay:
         self.acid_lights.clear()
         self.acid_rects.clear()
         self.crimson_lights.clear()
+
+
+# ---- 2F Localized Twilight Lighting & Wall Torch Illumination (origin/map DarkAreaOverlay) ----
+DARK_AREA_DEFAULT_DARKNESS = 80
+DARK_AREA_TORCH_GLOW = (90, 45, 10)
+DARK_AREA_PLAYER_TORCH_RADIUS = 220
+DARK_AREA_PLAYER_TORCH_GLOW = (80, 42, 12)
+DARK_AREA_GLOW_BASE_R = 96
+
+
+def _clamp_byte(val):
+    return max(0, min(255, int(round(val))))
+
+
+def _build_soft_dark_circle(r, darkness, core=0.25):
+    """Pre-baked smooth radial alpha cutout for 2F localized darkness (alpha 0 = lit, darkness = veiled)."""
+    r = max(4, int(r))
+    darkness = _clamp_byte(darkness)
+    s = pygame.Surface((r * 2, r * 2), pygame.SRCALPHA)
+    s.fill((0, 0, 0, darkness))
+    for rr in range(r, 0, -2):
+        a = _clamp_byte(darkness * _smoothstep(core, 1.0, rr / float(r)))
+        pygame.draw.circle(s, (0, 0, 0, a), (r, r), rr)
+    inner_r = max(1, int(round(r * core)))
+    pygame.draw.circle(s, (0, 0, 0, 0), (r, r), inner_r)
+    return s
+
+
+def _build_additive_glow(r, color):
+    """Pre-baked radial additive color glow (`BLEND_RGB_ADD`, zero per-frame pixel loops)."""
+    r = max(4, int(r))
+    s = pygame.Surface((r * 2, r * 2))
+    s.fill((0, 0, 0))
+    for rr in range(r, 0, -2):
+        k = 1.0 - _smoothstep(0.0, 1.0, rr / float(r))
+        pygame.draw.circle(
+            s,
+            (_clamp_byte(color[0] * k), _clamp_byte(color[1] * k), _clamp_byte(color[2] * k)),
+            (r, r),
+            rr,
+        )
+    return s
+
+
+class DarkAreaOverlay:
+    """
+    Localized twilight lighting overlay for 2F Library (`zone=dark` in main_world.tmx):
+      - Strictly clipped to visible 2F dark rects (`y=1456..2144`, `darkness=80/255`).
+      - Lit 2F wall torches cut bright openings (`BLEND_RGBA_MIN`) and cast warm orange flickering
+        additive halos (`BLEND_RGB_ADD`).
+      - Checkpoints & NPCs emit soft readable cutouts.
+      - Equipped `TORCH` charm casts an expansive warm torchlight circle around the player on 2F
+        (never required to navigate 2F cleanly).
+      - Completely independent of Sewer `FlashlightOverlay`.
+    """
+
+    def __init__(self):
+        self.dark = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
+        self._bases = {}
+        self._glow_bases = {}
+        self._cache = {}
+        self.lights = []
+        self.glows = []
+        self.t = 0.0
+
+    def reset(self):
+        self.lights.clear()
+        self.glows.clear()
+
+    def add_light(self, screen_x, screen_y, radius=SMALL_LIGHT_RADIUS):
+        self.lights.append((int(screen_x), int(screen_y), max(8, int(radius))))
+
+    def add_glow(self, screen_x, screen_y, radius, color=DARK_AREA_TORCH_GLOW):
+        r = max(8, int(radius))
+        self.lights.append((int(screen_x), int(screen_y), r))
+        self.glows.append((int(screen_x), int(screen_y), r, tuple(color)))
+
+    def _base(self, kind, darkness):
+        key = (kind, _clamp_byte(darkness))
+        b = self._bases.get(key)
+        if b is None:
+            core = 0.36 if kind == "player" else 0.22
+            base_r = 96 if kind == "player" else SMALL_LIGHT_RADIUS
+            b = _build_soft_dark_circle(base_r, key[1], core=core)
+            self._bases[key] = b
+        return b
+
+    def _scaled(self, kind, darkness, w, h):
+        w = max(4, (int(w) // 4) * 4)
+        h = max(4, (int(h) // 4) * 4)
+        key = (kind, _clamp_byte(darkness), w, h)
+        s = self._cache.get(key)
+        if s is None:
+            s = pygame.transform.scale(self._base(kind, darkness), (w, h))
+            if len(self._cache) > 360:
+                self._cache.clear()
+            self._cache[key] = s
+        return s
+
+    def _cut(self, surf, cx, cy):
+        self.dark.blit(
+            surf,
+            (int(cx) - surf.get_width() // 2, int(cy) - surf.get_height() // 2),
+            special_flags=pygame.BLEND_RGBA_MIN,
+        )
+
+    def draw(self, target, areas, player, camera_x, camera_y, dt=1 / 60):
+        self.t += max(0.0, min(0.05, float(dt)))
+        tw, th = target.get_size()
+        if self.dark.get_size() != (tw, th):
+            self.dark = pygame.Surface((max(1, tw), max(1, th)), pygame.SRCALPHA)
+        screen = pygame.Rect(0, 0, tw, th)
+
+        visible = []
+        for rect, darkness in areas:
+            r = rect.move(-int(camera_x), -int(camera_y)).clip(screen)
+            d_val = _clamp_byte(darkness)
+            if r.width > 0 and r.height > 0 and d_val > 0:
+                visible.append((r, d_val))
+
+        if not visible:
+            self.lights.clear()
+            self.glows.clear()
+            return
+
+        max_dark = max(d for _, d in visible)
+        self.dark.fill((0, 0, 0, 0))
+        for r, d in visible:
+            self.dark.fill((0, 0, 0, d), r)
+
+        # Optional synergy: if player equips local TORCH charm while on/near 2F, cast warm torchlight
+        has_torch = bool(
+            player is not None
+            and hasattr(player, "has_charm_equipped")
+            and player.has_charm_equipped("torch")
+        )
+        player_glow = None
+        if has_torch and player is not None:
+            prect = getattr(player, "hurtbox", player.rect)
+            cx = int(prect.centerx - camera_x)
+            cy = int(prect.centery - camera_y)
+            # Only cast player 2F torchlight when player is within/adjacent to a visible 2F dark region
+            if any(vr.inflate(DARK_AREA_PLAYER_TORCH_RADIUS, DARK_AREA_PLAYER_TORCH_RADIUS).collidepoint(cx, cy) for vr, _ in visible):
+                flicker = 1.0 + 0.03 * math.sin(self.t * 8.5)
+                dd = int(DARK_AREA_PLAYER_TORCH_RADIUS * 2 * flicker)
+                self._cut(self._scaled("player", max_dark, dd, dd), cx, cy)
+                player_glow = (cx, cy, int(DARK_AREA_PLAYER_TORCH_RADIUS * 0.85), DARK_AREA_PLAYER_TORCH_GLOW)
+
+        for lx, ly, r in self.lights:
+            dd = r * 2 * (0.95 + 0.05 * math.sin(self.t * 7.0 + lx * 0.01))
+            self._cut(self._scaled("small", max_dark, dd, dd), lx, ly)
+        self.lights.clear()
+
+        target.blit(self.dark, (0, 0))
+
+        # Additive warm halos clipped strictly to visible 2F area so glow never bleeds onto 1F/3F
+        old_clip = target.get_clip()
+        union_vis = visible[0][0].copy()
+        for vr, _ in visible[1:]:
+            union_vis.union_ip(vr)
+        target.set_clip(union_vis)
+
+        all_glows = list(self.glows)
+        if player_glow is not None:
+            all_glows.append(player_glow)
+        for gx, gy, r, color in all_glows:
+            base = self._glow_bases.get(color)
+            if base is None:
+                base = self._glow_bases[color] = _build_additive_glow(DARK_AREA_GLOW_BASE_R, color)
+            dd = max(8, (int(r * 2 * (0.94 + 0.06 * math.sin(self.t * 7.0 + gx * 0.01))) // 4) * 4)
+            key = ("glow", color, dd)
+            glow = self._cache.get(key)
+            if glow is None:
+                glow = self._cache[key] = pygame.transform.scale(base, (dd, dd))
+            target.blit(glow, (gx - dd // 2, gy - dd // 2), special_flags=pygame.BLEND_RGB_ADD)
+
+        target.set_clip(old_clip)
+        self.glows.clear()

@@ -48,7 +48,8 @@ python Main.py
 | Dash (with i-frames) | `Q` |
 | Melee Slash | `Left Click` |
 | Air Downward Pogo Slash | `S + Left Click` (mid-air) |
-| Block / Perfect Parry | `Right Click` |
+| Bow Aim & Shoot (Hold to Charge) | `Right Click` |
+| Guard / Perfect Parry | `F` |
 | Drink Healing Flask | `R` |
 | Interact (Checkpoints, NPCs, Portals, Altars) | `E` |
 | Open Charms & Key Items Inventory | `B` |

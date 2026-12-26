@@ -137,6 +137,8 @@ class GameMap:
         self.npcs_data = []
         self.enemies_data = []
         self.lifts_data = []
+        self.chests_data = []
+        self.zones_data = []
         self.start_pos = None
 
         self.collision_system = CollisionSystem(self)
@@ -166,6 +168,16 @@ class GameMap:
                     enemy_data = self._extract_enemy_data(obj)
                     if enemy_data is not None:
                         self.enemies_data.append(enemy_data)
+            elif layer_name == "chests":
+                for obj in layer:
+                    chest_data = self._extract_chest_data(obj)
+                    if chest_data is not None:
+                        self.chests_data.append(chest_data)
+            elif layer_name == "zones":
+                for obj in layer:
+                    zone_data = self._extract_zone_data(obj)
+                    if zone_data is not None:
+                        self.zones_data.append(zone_data)
             elif layer_name != "checkpoints":
                 for obj in layer:
                     portal_data = self._extract_portal_data(obj)
@@ -299,6 +311,78 @@ class GameMap:
             "patrol_range": patrol_range,
             "is_outpost": is_outpost,
             "ambush": ambush,
+        }
+
+    @staticmethod
+    def _extract_chest_data(obj):
+        props = getattr(obj, "properties", {}) or {}
+        w = max(16, round(getattr(obj, "width", 32) or 32))
+        h = max(16, round(getattr(obj, "height", 32) or 32))
+        rect = pygame.Rect(round(getattr(obj, "x", 0) or 0), round(getattr(obj, "y", 0) or 0), w, h)
+        try:
+            coins = max(0, int(props.get("coins", 15)))
+        except (TypeError, ValueError):
+            coins = 15
+        oid = getattr(obj, "id", None)
+        cid = str(props.get("chest_id") or f"chest_{oid}")
+        return {
+            "id": oid,
+            "chest_id": cid,
+            "name": str(getattr(obj, "name", "") or "Chest"),
+            "rect": rect,
+            "coins": coins,
+            "item": str(props.get("item", "") or "").strip().lower(),
+        }
+
+    @staticmethod
+    def _extract_zone_data(obj):
+        props = getattr(obj, "properties", {}) or {}
+        zkind = str(props.get("zone", "") or "").strip().lower()
+        if not zkind:
+            return None
+        ox = round(getattr(obj, "x", 0) or 0)
+        oy = round(getattr(obj, "y", 0) or 0)
+        ow = round(getattr(obj, "width", 0) or 0)
+        oh = round(getattr(obj, "height", 0) or 0)
+        rect = pygame.Rect(ox, oy, max(0, ow), max(0, oh))
+
+        def _fprop(k, default):
+            try:
+                return float(props.get(k, default))
+            except (TypeError, ValueError):
+                return float(default)
+
+        def _iprop(k, default):
+            try:
+                return int(float(props.get(k, default)))
+            except (TypeError, ValueError):
+                return int(default)
+
+        spawn = None
+        if "spawn_x" in props and "spawn_y" in props:
+            spawn = (_fprop("spawn_x", 0.0), _fprop("spawn_y", 0.0))
+
+        return {
+            "id": getattr(obj, "id", None),
+            "name": str(getattr(obj, "name", "") or ""),
+            "zone": zkind,
+            "rect": rect,
+            "damage": _iprop("damage", 10),
+            "hits": _iprop("hits", 3),
+            "coins": _iprop("coins", 6),
+            "crumble_time": _fprop("crumble_time", 0.5),
+            "respawn_time": _fprop("respawn_time", 3.0),
+            "swing_time": _fprop("swing_time", 2.2),
+            "interval": _fprop("interval", 2.0),
+            "offset": _fprop("offset", 0.0),
+            "style": str(props.get("style", "") or "").strip().lower(),
+            "power": _fprop("power", 950.0),
+            "radius": _fprop("radius", 160.0),
+            "flag": str(props.get("flag", "") or "").strip(),
+            "requires": str(props.get("requires", "") or "").strip(),
+            "text": str(props.get("text", "") or "").strip(),
+            "locked_text": str(props.get("locked_text", "") or "").strip(),
+            "spawn": spawn,
         }
 
     @staticmethod

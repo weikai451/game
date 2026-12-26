@@ -91,7 +91,8 @@ from transition_system import (
     change_map,
 )
 from checkpoint import load_checkpoints, Checkpoint
-from menu import Menu, MainMenu, SaveSlotMenu, DifficultyMenu
+from menu import Menu, MainMenu, SaveSlotMenu, DifficultyMenu, NameInputMenu
+from world_objects import WorldObjectManager
 import save_manager
 from difficulty import DEFAULT_DIFFICULTY, normalize_difficulty, get_difficulty_config, scale_damage
 from sewer_features import (
@@ -123,9 +124,23 @@ from charms import (
 )
 from miniboss import RiftEnforcer
 from inventory_ui import InventoryUI
+from bow_system import (
+    MAX_ACTIVE_ARROWS,
+    BowParticlePool,
+    draw_player_bow_in_world,
+    draw_bow_overlay_above_darkness,
+)
 import Player
-from lighting import FlashlightOverlay
+from lighting import (
+    FlashlightOverlay,
+    DarkAreaOverlay,
+    DARK_AREA_DEFAULT_DARKNESS,
+    DARK_AREA_TORCH_GLOW,
+)
 from minimap import Minimap
+from throne_room import ThroneRoom
+from ruins_fx import RuinsAmbience
+from throne_fx import ThroneAmbience
 
 # Basement intro: player spawns this many px above the floor and drops in
 BASEMENT_DROP_HEIGHT = 160.0
@@ -190,6 +205,13 @@ THRONE_ROOM_RIGHT_X = 1056.0
 THRONE_ROOM_CEILING_Y = 0
 THRONE_ROOM_FLOOR_Y = 624
 THRONE_ROOM_BARRIER_W = 28
+THRONE_ROOM_DEFAULT_RECT = pygame.Rect(0, 0, 1056, 624)
+THRONE_DOOR_DEFAULT_RECT = pygame.Rect(1056, 480, 96, 144)
+
+# Multi-floor lighting & ambience Y bands in map/main_world.tmx (origin/map alignment)
+MAIN_WORLD_2F_DARK_Y = (1456, 2144)
+MAIN_WORLD_3F_COLD_Y = (784, 1312)
+MAIN_WORLD_4F_CORRUPT_Y = (0, 624)
 
 # Standalone Vergil Dimensional Rift Arena (1600 x 768, entered via portal inside 4F Throne Room)
 VERGIL_ARENA_PATH = "map/vergil_arena.tmx"
@@ -303,9 +325,13 @@ class Game:
         self.in_menu_settings = False
         self.in_menu_slots = False
         self.in_menu_difficulty = False
+        self.in_menu_name = False
         self.pending_new_slot_id = 1
+        self.pending_new_difficulty = DEFAULT_DIFFICULTY
+        self.player_name = save_manager.DEFAULT_PLAYER_NAME
         self.difficulty = DEFAULT_DIFFICULTY
         self.difficulty_menu = DifficultyMenu()
+        self.name_input_menu = NameInputMenu()
         self.save_panel_open = False
         self.pending_save_checkpoint = None
         self.save_slot_menu = SaveSlotMenu()
@@ -399,6 +425,8 @@ class Game:
         self.vergil_return_respawn = None
         self._barrier_surf_cache = {}
         self.bleed_particles = []
+        self.player_arrows = []
+        self.bow_particles = BowParticlePool()
         # spawn_ids of regular enemies that already dropped coins (each drops once per game)
         self.coin_looted_ids = set()
         self.coins_group = pygame.sprite.Group()
@@ -411,11 +439,17 @@ class Game:
         self.vestibule_right_lock_rect = None
         self.throne_right_lock_rect = None
         self.throne_door_lock_rect = None
+        self.throne_room = ThroneRoom()
+        self.dark_overlay = DarkAreaOverlay()
+        self.dark_areas = []
+        self.ruins_fx = RuinsAmbience()
+        self.throne_fx = ThroneAmbience()
+        self._throne_door_player_x = 0.0
         self.throne_door_interact_rect = pygame.Rect(
-            int(THRONE_ROOM_RIGHT_X) - 24,
-            int(THRONE_ROOM_FLOOR_Y) - 160,
-            148,
-            160,
+            int(THRONE_DOOR_DEFAULT_RECT.left) - 24,
+            int(THRONE_DOOR_DEFAULT_RECT.top) - 16,
+            int(THRONE_DOOR_DEFAULT_RECT.width) + 48,
+            int(THRONE_DOOR_DEFAULT_RECT.height) + 16,
         )
         self.throne_key_state = "none"
         self.throne_room_unlocked = False
@@ -430,6 +464,14 @@ class Game:
         self.lifts = []
         self.acid_pits = []
         self.torch_stand = None
+        self.world_objects = WorldObjectManager()
+        self.slimes_killed = 0
+        self.sans_spared = False
+        self.opened_chests = set()
+        self.broken_zones = set()
+        self.lit_torches = set()
+        self.cleared_ambushes = set()
+        self.world_flags = {}
         self.saved_cleared_enemies = {}
         self.boss_defeated = {"sans": False, "vergil": False, "mohg": False}
         self.cleared_stages = {}
@@ -584,11 +626,25 @@ class Game:
             self.shop.close()
         if hasattr(self, "inventory_ui") and self.inventory_ui is not None:
             self.inventory_ui.open_flag = False
+        if hasattr(self, "minimap") and self.minimap is not None:
+            self.minimap.close_enlarged()
+        if getattr(self, "in_menu_name", False):
+            self.in_menu_name = False
+            try:
+                pygame.key.stop_text_input()
+            except Exception:
+                pass
         self.save_panel_open = False
         self.pending_save_checkpoint = None
         if self.blood_altar is not None:
             self.blood_altar.ritual_active = False
             self.blood_altar._ritual_callback = None
+        if hasattr(self, "player") and self.player is not None:
+            self.player.cancel_bow_draw()
+        if hasattr(self, "player_arrows"):
+            self.player_arrows.clear()
+        if hasattr(self, "bow_particles"):
+            self.bow_particles.clear()
 
     def is_boss_intro_active(self):
         """True while the current Boss is playing its opening INTRO cutscene."""
@@ -664,11 +720,15 @@ class Game:
     def is_main_world(self):
         return "main_world" in self.map_name()
 
+    def is_sans_resolved(self):
+        """Single source of truth: True if Sans was either defeated in combat OR spared peacefully."""
+        return bool(self.boss_defeated.get("sans", False) or self.sans_spared)
+
     def check_stage_clear_condition(self):
         """
         Evaluate the current stage's Exit Portal unlock condition:
         - Tutorial: Gate 2 open (Parry Turret shattered & all tutorial zones cleared)
-        - Main World (Seamless Slime Outpost -> Judgement Hall): Sans defeated!
+        - Main World (Seamless Slime Outpost -> Judgement Hall): Sans defeated or spared!
         - Boss Arenas (Sans / Vergil): Boss defeated (is_dead == True)
         """
         if self.is_tutorial:
@@ -683,10 +743,13 @@ class Game:
                 and (getattr(self.boss, "is_dead", False) or not self.boss.alive())
             )
         if self.is_main_world():
-            return self.boss_defeated.get("sans", False) or (
-                self.sans_encounter_started
-                and self.sans_boss is not None
-                and (getattr(self.sans_boss, "is_dead", False) or not self.sans_boss.alive())
+            return (
+                self.is_sans_resolved()
+                or (
+                    self.sans_encounter_started
+                    and self.sans_boss is not None
+                    and (getattr(self.sans_boss, "is_dead", False) or not self.sans_boss.alive())
+                )
             )
         if self.is_boss_arena():
             return self.boss is not None and (
@@ -783,9 +846,7 @@ class Game:
             dormant = False
             if portal_name == "hole":
                 trigger_mode = "hole_jump"
-                unlocked = (not self.is_main_world()) or bool(
-                    self.boss_defeated.get("sans", False)
-                )
+                unlocked = (not self.is_main_world()) or self.is_sans_resolved()
                 hidden = True
                 display_name = "hole"
             elif is_waygate:
@@ -904,6 +965,7 @@ class Game:
                         "spawn_id": spawn_id,
                         "legacy_id": f"{map_key}:slimer_{idx}",
                         "is_outpost": is_outpost,
+                        "ambush": bool(data.get("ambush", False)),
                     }
                 )
             return specs
@@ -954,7 +1016,17 @@ class Game:
         Removal from the group alone (map switch / respawn) never counts as a death.
         """
         for mob in self._tracked_mobs:
-            if getattr(mob, "hp", 1) > 0 or getattr(mob, "coins_dropped", False):
+            if getattr(mob, "hp", 1) > 0:
+                continue
+            # Option B1: strictly count non-tutorial Slimer deaths (never RiftEnforcer / Bat / Mushroom / Tutorial)
+            if (
+                not self.is_tutorial
+                and isinstance(mob, Slimer)
+                and not getattr(mob, "_slime_kill_counted", False)
+            ):
+                mob._slime_kill_counted = True
+                self.slimes_killed += 1
+            if getattr(mob, "coins_dropped", False):
                 continue
             mob.coins_dropped = True
             spawn_id = getattr(mob, "spawn_id", None)
@@ -967,6 +1039,32 @@ class Game:
             )
             print(f"[Coins] {spawn_id} dropped {n} coins at ({int(mob.pos_x)}, {int(mob.pos_y)})")
         self._tracked_mobs = list(self.regular_enemies)
+
+    def _spawn_ambush_mobs_in_rect(self, room_rect):
+        """Spawn ambush=True regular enemies located inside an AmbushRoom rect when triggered."""
+        spawned = []
+        for spec in self._get_regular_enemy_spawn_specs():
+            if not spec.get("ambush", False):
+                continue
+            sx, sy = float(spec["x"]), float(spec["y"])
+            if not room_rect.collidepoint(int(sx), int(sy)):
+                continue
+            enemy_cls = spec["cls"]
+            spawn_y = sy if spec["kind"] == "bat" else float(self.get_floor_y_at(sx, default=int(round(sy)), ref_y=sy))
+            mob = enemy_cls(
+                self.player,
+                start_x=sx,
+                ground_y=spawn_y,
+                game_map=self.game_map,
+                patrol_range=float(spec["patrol_range"]),
+                difficulty_id=self.difficulty,
+            )
+            mob.spawn_id = spec["spawn_id"]
+            mob.is_outpost = False
+            self.regular_enemies.add(mob)
+            spawned.append(mob)
+        self._rebuild_sprite_groups()
+        return spawned
 
     def _reset_coin_tracking(self):
         """Clear coins on the ground and the death-tracking list (map switch / respawn)."""
@@ -990,6 +1088,8 @@ class Game:
         cleared_ids = self.saved_cleared_enemies.get(map_key, set())
         self.regular_enemy_spawns = self._get_regular_enemy_spawn_specs()
         for spec in self.regular_enemy_spawns:
+            if spec.get("ambush", False):
+                continue
             spawn_id = spec["spawn_id"]
             legacy_id = spec.get("legacy_id")
             if spawn_id in cleared_ids or (legacy_id and legacy_id in cleared_ids):
@@ -1132,7 +1232,7 @@ class Game:
                 self.boss = None
         elif self.is_main_world():
             # Reset 1F Sans Judgement Hall & 4F Throne Room outer gate cleanly on death respawn!
-            if not self.boss_defeated.get("sans", False):
+            if not self.is_sans_resolved():
                 self.sans_encounter_started = False
                 self.sans_bgm_pending = False
                 self.dialogue_box.reset()
@@ -1142,7 +1242,14 @@ class Game:
             else:
                 self._unlock_judgement_left_barrier()
                 self._unlock_judgement_right_barrier(play_fx=False)
-                self.sans_boss = None
+                for trig in self.triggers:
+                    if trig.trigger_mode == "hole_jump":
+                        trig.unlocked = True
+                        trig.unlock_anim_timer = 0.65
+                if self.sans_spared:
+                    self._spawn_peaceful_judgement_sans()
+                else:
+                    self.sans_boss = None
 
             self.vergil_encounter_started = False
             self.vergil_boss = None
@@ -1347,19 +1454,114 @@ class Game:
                 )
             self.audio.play_sfx("level_clear")
 
+    def _load_throne_room(self):
+        """
+        Load the 4F Throne Room stone header wall (`header`), double wooden-gold door
+        (`id=108`), and chamber shadow (`id=235`) from map/main_world.tmx.
+        Keeps local THRONE KEY / FLESH KEY lock rules & Vergil Rift portal intact.
+        """
+        if self.game_map is not None and self.throne_room.header is not None:
+            old_header = self.throne_room.header
+            self.game_map.collisions[:] = [
+                w for w in self.game_map.collisions if w is not old_header
+            ]
+        if not self.is_main_world() or self.game_map is None:
+            self.throne_room.load(None, None)
+            return
+
+        zones_data = getattr(self.game_map, "zones_data", []) or []
+        door_data = next(
+            (z for z in zones_data if z.get("zone") == "door" and z.get("requires") == "has_throne_key"),
+            None,
+        )
+        room_data = next((z for z in zones_data if z.get("zone") == "hidden_room"), None)
+        door_rect = pygame.Rect(door_data["rect"]) if door_data else pygame.Rect(THRONE_DOOR_DEFAULT_RECT)
+        room_rect = pygame.Rect(room_data["rect"]) if room_data else pygame.Rect(THRONE_ROOM_DEFAULT_RECT)
+        style = "crimson" if self.altar_choice == "sacrifice" or self.throne_key_state == "flesh_key" else "gold"
+        is_open = bool(self.throne_room_unlocked or self.boss_defeated.get("vergil", False))
+        self.throne_room.load(room_rect, door_rect, opened=is_open, unlock_style=style)
+        if self.throne_room.interact_rect is not None:
+            self.throne_door_interact_rect = pygame.Rect(self.throne_room.interact_rect)
+        if self.throne_room.header is not None and self.throne_room.header not in self.game_map.collisions:
+            self.game_map.collisions.append(self.throne_room.header)
+
+    def _start_throne_door_cutscene(self, unlock_style="gold"):
+        if not self.throne_room.active:
+            return
+        p = self.player
+        p.stop_block()
+        p.cancel_bow_draw()
+        p.velocity_x = 0.0
+        p.knockback_vel_x = 0.0
+        p.holding_move_key = False
+        p.is_dashing = False
+        p.dash_timer = 0.0
+        p.is_attacking = False
+        p.is_down_slashing = False
+        p.is_drinking = False
+        p._clear_attack_hitbox()
+        self.bullet_time_timer = 0.0
+        self.time_scale = 1.0
+        self.zoom_scale = 1.0
+        self._throne_door_player_x = float(p.pos_x)
+        self.throne_room.start_cutscene(self.camera_x, self.camera_y, unlock_style=unlock_style)
+
+    def _update_throne_door_cutscene(self, raw_dt):
+        p = self.player
+        room = self.throne_room
+        if not p.on_ground:
+            p.update(
+                dt=raw_dt,
+                raw_dt=raw_dt,
+                active_hitboxes=self.active_hitboxes,
+                vfx_group=self.vfx_group,
+                map_width=self.game_map.width,
+            )
+            p.pos_x = self._throne_door_player_x
+            p.velocity_x = 0.0
+        else:
+            p.flip = room.door_rect.centerx < p.pos_x
+            p.facing_right = not p.flip
+            p.animator.play("idle")
+            p._prev_anim_state = "idle"
+            image = p.animator.update_get_image(p.animation_speed["idle"], dt_scale=raw_dt * 60.0)
+            p.image = pygame.transform.flip(image, True, False) if p.flip else image
+        p.sync_boxes()
+
+        self.update_camera(raw_dt)
+        back_x, back_y = self.camera_x, self.camera_y
+
+        def _req_shake(intensity, duration):
+            self.screen_shake_intensity = max(self.screen_shake_intensity, float(intensity))
+            self.screen_shake_timer = max(self.screen_shake_timer, float(duration))
+
+        done = room.update_cutscene(raw_dt, self.audio, on_shake=_req_shake)
+        self.intro_letterbox_ratio = room.letterbox()
+        if not done:
+            cx, cy = room.cutscene_camera(back_x, back_y)
+            max_cam_x = max(0, self.game_map.width - WIDTH)
+            max_cam_y = max(0, self.game_map.height - HEIGHT)
+            self.camera_x = int(max(0, min(max_cam_x, round(cx))))
+            self.camera_y = int(max(0, min(max_cam_y, round(cy))))
+        else:
+            self.intro_letterbox_ratio = 0.0
+        for vfx in list(self.vfx_group):
+            vfx.update(raw_dt)
+        self.hud.update(raw_dt)
+        self.timed_banners.update(raw_dt, paused=False)
+
     def _lock_throne_door_barrier(self):
-        """Seal the 4F Throne Room entrance until unlocked with the THRONE KEY."""
+        """Seal the 4F Throne Room double doors until unlocked with THRONE KEY or FLESH KEY."""
         if self.game_map is None:
             return
+        door_src = self.throne_room.door_rect if self.throne_room.active else THRONE_DOOR_DEFAULT_RECT
         if self.throne_door_lock_rect is None:
-            self.throne_door_lock_rect = pygame.Rect(
-                int(THRONE_ROOM_RIGHT_X),
-                int(THRONE_ROOM_CEILING_Y),
-                int(THRONE_ROOM_BARRIER_W),
-                int(THRONE_ROOM_FLOOR_Y - THRONE_ROOM_CEILING_Y),
-            )
+            self.throne_door_lock_rect = pygame.Rect(door_src)
         if self.throne_door_lock_rect not in self.game_map.collisions:
             self.game_map.collisions.append(self.throne_door_lock_rect)
+        if self.throne_room.active:
+            self.throne_room.opened = False
+            self.throne_room.open_k = 0.0
 
     def _unlock_throne_door_barrier(self, play_fx=False):
         had_door = self.throne_door_lock_rect is not None
@@ -1370,20 +1572,25 @@ class Game:
         ):
             self.game_map.collisions.remove(self.throne_door_lock_rect)
         self.throne_door_lock_rect = None
+        if self.throne_room.active:
+            self.throne_room.opened = True
+            if not self.throne_room.cutscene:
+                self.throne_room.open_k = 1.0
         if play_fx and had_door:
+            door_src = self.throne_room.door_rect if self.throne_room.active else THRONE_DOOR_DEFAULT_RECT
             if self.vfx_group is not None:
                 self.vfx_group.add(
                     PortalTeleportVFX(
-                        int(THRONE_ROOM_RIGHT_X + THRONE_ROOM_BARRIER_W * 0.5),
-                        int(THRONE_ROOM_FLOOR_Y),
+                        int(door_src.centerx),
+                        int(door_src.bottom),
                         duration=0.80,
                         mode="arrive",
                     )
                 )
                 self.vfx_group.add(
                     HealVFX(
-                        int(THRONE_ROOM_RIGHT_X + THRONE_ROOM_BARRIER_W * 0.5),
-                        int(THRONE_ROOM_FLOOR_Y),
+                        int(door_src.centerx),
+                        int(door_src.bottom),
                         duration=0.85,
                     )
                 )
@@ -1581,6 +1788,8 @@ class Game:
                 int(SANS_ARENA_RIGHT_X + SANS_ARENA_BARRIER_W - WIDTH),
             )
             cam_x = max(min_cam_x, min(max_arena_cam_x, cam_x))
+        elif self.is_main_world() and self.throne_room.active:
+            cam_x = self.throne_room.clamp_camera(cam_x, self.player, max_cam_x)
         self.camera_x, self.camera_y = cam_x, cam_y
 
     def spawn_boss_victory_checkpoint(self, play_vfx=True):
@@ -1656,9 +1865,9 @@ class Game:
         self.checkpoints = load_checkpoints(
             self.resolve_map_path(self.current_map_path)
         )
-        # Main world: keep the victory checkpoint visible after reloads once Sans is beaten
+        # Main world: keep the victory checkpoint visible after reloads once Sans is resolved
         # (Tiled ones only: self.triggers still belongs to the previous map here)
-        if self.is_main_world() and getattr(self, "boss_defeated", {}).get("sans", False):
+        if self.is_main_world() and self.is_sans_resolved():
             for cp in self.checkpoints:
                 if cp.is_boss_victory_cp:
                     cp.hidden = False
@@ -1777,14 +1986,17 @@ class Game:
             self.judgement_hall_right_lock_rect = None
             self.throne_right_lock_rect = None
             self.throne_door_lock_rect = None
+            self._load_throne_room()
             self.respawn_regular_enemies()
             if self._outpost_alive_count() == 0:
                 self.outpost_cleared = True
-            if self.boss_defeated.get("sans", False):
+            if self.is_sans_resolved():
                 self.level_cleared = True
                 self.stage_cleared = True
+                if self.sans_spared:
+                    self._spawn_peaceful_judgement_sans()
             else:
-                # Seal the corridor east of 1F Judgement Hall until Sans is defeated
+                # Seal the corridor east of 1F Judgement Hall until Sans is defeated or spared
                 self._lock_judgement_right_barrier()
                 self._spawn_peaceful_judgement_sans()
             if not self.boss_defeated.get("vergil", False):
@@ -1797,12 +2009,20 @@ class Game:
             self.boss = None
             self.sans_boss = None
             self.vergil_boss = None
+            self._load_throne_room()
             self.respawn_regular_enemies()
 
+        if hasattr(self, "minimap") and self.minimap is not None:
+            self.minimap.close_enlarged()
+
+        if not self.is_main_world():
+            self._load_throne_room()
         self.lifts = [
             Lift(d["rect"], d["stops"], d["speed"], d["wait"])
             for d in getattr(self.game_map, "lifts_data", [])
         ]
+        self.world_objects.load_for_map(self.game_map, self.map_name(), self)
+        self._load_floor_ambience()
 
         # Sewer Acid Pits (basement.tmx), Pre-Sewer 1F Torch Stand (main_world.tmx) & Mohg Central Blood Altar
         if self.is_basement():
@@ -1882,9 +2102,63 @@ class Game:
             )
         return npcs
 
+    def _load_floor_ambience(self):
+        """
+        Load 2F DarkAreaOverlay, 3F RuinsAmbience (cold mist / drips / tint), and
+        4F ThroneAmbience (corruption gradient / vignette / embers / storm / landmark glows)
+        strictly for main_world.tmx, and clear them cleanly on every other map.
+        """
+        self.dark_areas = []
+        self.dark_overlay.reset()
+        if not self.is_main_world() or self.game_map is None:
+            self.ruins_fx.load((), (), None)
+            self.throne_fx.load((), None, ())
+            return
+
+        zd = getattr(self.game_map, "zones_data", []) or []
+        mw = max(1, int(self.game_map.width))
+
+        # 2F Library localized twilight darkness (expand thin floor-only TMX id=224 to full 2F chamber y=1456..2144)
+        top_2f, bot_2f = MAIN_WORLD_2F_DARK_Y
+        for d in zd:
+            if d.get("zone") == "dark":
+                r = pygame.Rect(d["rect"])
+                dk = int(d.get("darkness", DARK_AREA_DEFAULT_DARKNESS) or DARK_AREA_DEFAULT_DARKNESS)
+                if r.top >= 1980 or r.height < 200:
+                    r = pygame.Rect(0, top_2f, mw, bot_2f - top_2f)
+                self.dark_areas.append((r, dk))
+        if not self.dark_areas:
+            self.dark_areas = [(pygame.Rect(0, top_2f, mw, bot_2f - top_2f), DARK_AREA_DEFAULT_DARKNESS)]
+
+        # 3F Ruins cold mist, cold slate tint, plaster debris & ceiling drips
+        cold_areas = [pygame.Rect(d["rect"]) for d in zd if d.get("zone") == "cold"]
+        if not cold_areas:
+            t3, b3 = MAIN_WORLD_3F_COLD_Y
+            cold_areas = [pygame.Rect(0, t3, mw, b3 - t3)]
+        leak_datas = [d for d in zd if d.get("zone") == "leak"]
+        self.ruins_fx.load(cold_areas, leak_datas, self.game_map)
+
+        # 4F Throne Hall progressive crimson-violet corruption, vignette, embers & eastern storm
+        corrupt_areas = [pygame.Rect(d["rect"]) for d in zd if d.get("zone") == "corrupt"]
+        if not corrupt_areas:
+            t4, b4 = MAIN_WORLD_4F_CORRUPT_Y
+            corrupt_areas = [pygame.Rect(0, t4, mw, b4 - t4)]
+        storm_areas = [pygame.Rect(d["rect"]) for d in zd if d.get("zone") == "storm"]
+        # Focus westward corruption on our local 4F Vergil Rift portal (x=676..764, y=424..560)
+        focus = (720.0, 492.0)
+        for p in getattr(self.game_map, "portals", []) or []:
+            props = p.get("properties") or {}
+            if str(props.get("vergil_rift", "")).lower() in ("true", "1", "yes") or bool(props.get("vergil_rift", False)):
+                pr = pygame.Rect(p["rect"])
+                focus = (float(pr.centerx), float(pr.centery))
+                break
+        self.throne_fx.load(corrupt_areas, focus, storm_areas)
+
     def _get_story_flags(self):
         return {
             "sans_defeated": bool(self.boss_defeated.get("sans", False)),
+            "sans_spared": bool(self.sans_spared),
+            "sans_resolved": bool(self.is_sans_resolved()),
             "vergil_defeated": bool(self.boss_defeated.get("vergil", False)),
             "miniboss_defeated": bool(self.miniboss_defeated),
             "altar_choice": str(self.altar_choice),
@@ -1916,27 +2190,54 @@ class Game:
             self.player.flasks = min(self.player.flasks, self.player.max_flasks)
 
     def _update_lifts(self, dt):
-        """Update vertical moving lifts and smoothly carry the player while riding them."""
+        """
+        Update vertical moving lifts and carry the player via collision-safe delta Y
+        ONLY while actively standing on the platform.
+        No horizontal position clamping: players can freely walk (A/D), jump (SPACE),
+        or dash (Q) off a moving lift at any time without ever being pulled back or
+        crushed into adjacent floor slabs.
+        """
         if not self.lifts:
             return
         player = self.player
         pr = getattr(player, "collision_rect", player.rect)
+        solids = getattr(self.game_map, "collisions", ()) if self.game_map is not None else ()
         for lift in self.lifts:
             riding = (
                 player.on_ground
                 and not player.is_flying
                 and player.drop_through_timer <= 0.0
+                and getattr(player, "velocity_y", 0.0) >= 0.0
                 and abs(pr.bottom - lift.rect.top) <= 6
                 and pr.right > lift.rect.left + 2
                 and pr.left < lift.rect.right - 2
             )
             dy = lift.update(dt)
             if riding and abs(dy) > 1e-4:
-                player.pos_y += dy
-                if lift.moving:
-                    half = pr.width * 0.5
-                    player.pos_x = max(lift.rect.left + half, min(lift.rect.right - half, player.pos_x))
+                new_y = player.pos_y + dy
+                delta_int = int(round(new_y - player.pos_y))
+                if delta_int != 0 and solids:
+                    test_rect = pr.move(0, delta_int)
+                    for solid in solids:
+                        if not test_rect.colliderect(solid):
+                            continue
+                        if delta_int < 0:
+                            # Rising into an overhanging floor slab: stop cleanly below slab instead of clipping in
+                            if pr.top >= solid.bottom - 4:
+                                max_up = solid.bottom - pr.top
+                                if max_up > delta_int:
+                                    new_y = player.pos_y + max_up
+                                    test_rect = pr.move(0, int(round(new_y - player.pos_y)))
+                        else:
+                            # Descending into a solid floor below: rest flush on floor top
+                            if pr.bottom <= solid.top + 4:
+                                max_down = solid.top - pr.bottom
+                                if max_down < delta_int:
+                                    new_y = player.pos_y + max_down
+                                    test_rect = pr.move(0, int(round(new_y - player.pos_y)))
+                player.pos_y = new_y
                 player.sync_boxes()
+                pr = getattr(player, "collision_rect", player.rect)
 
     def _can_talk_to_npcs(self):
         """No NPC conversations mid-air or during an active Boss fight."""
@@ -1963,6 +2264,7 @@ class Game:
     def _start_npc_dialogue(self, npc):
         self.player.velocity_x = 0.0
         self.player.stop_block()
+        self.player.cancel_bow_draw()
         lines = npc.get_lines(self._get_story_flags()) if hasattr(npc, "get_lines") else npc.lines
         self.dialogue_box.start(
             lines,
@@ -1991,6 +2293,7 @@ class Game:
         """Open the merchant shop overlay (pauses the game world while active)."""
         self.player.velocity_x = 0.0
         self.player.holding_move_key = False
+        self.player.cancel_bow_draw()
         self.shop.open(self.player, self.shop_purchases)
         print(f"[Shop] Opened by '{getattr(npc, 'name', '?')}'")
 
@@ -2040,6 +2343,13 @@ class Game:
             self.throne_room_unlocked = False
             self.throne_door_lock_rect = None
             self.blood_altar = None
+            self.slimes_killed = 0
+            self.sans_spared = False
+            self.opened_chests = set()
+            self.broken_zones = set()
+            self.lit_torches = set()
+            self.cleared_ambushes = set()
+            self.world_flags = {}
             self.saved_cleared_enemies = {}
             self.boss_defeated = {"sans": False, "vergil": False, "mohg": False}
             self.cleared_stages = {}
@@ -2051,6 +2361,8 @@ class Game:
             self.shop_purchases = {}
             self.coin_looted_ids = set()
             self.play_time_seconds = 0.0
+            if hasattr(self, "minimap") and self.minimap is not None:
+                self.minimap.reset_fog()
         self.checkpoint_msg_timer = 0.0
         self.screen_shake_timer = 0.0
         self.screen_shake_intensity = 7.0
@@ -2068,6 +2380,12 @@ class Game:
             self.karma_particles.clear()
         if hasattr(self, "bleed_particles"):
             self.bleed_particles.clear()
+        if hasattr(self, "player_arrows"):
+            self.player_arrows.clear()
+        if hasattr(self, "bow_particles"):
+            self.bow_particles.clear()
+        if hasattr(self, "player") and self.player is not None:
+            self.player.cancel_bow_draw()
 
         # CONTINUE / map switch (keep_progress) builds a fresh Player: carry coins & charms over
         old_player = getattr(self, "player", None)
@@ -2142,6 +2460,12 @@ class Game:
             self.timed_banners.clear()
         if hasattr(self, "bleed_particles"):
             self.bleed_particles.clear()
+        if hasattr(self, "player_arrows"):
+            self.player_arrows.clear()
+        if hasattr(self, "bow_particles"):
+            self.bow_particles.clear()
+        if hasattr(self, "player") and self.player is not None:
+            self.player.cancel_bow_draw()
         if hasattr(self, "karma_particles"):
             self.karma_particles.clear()
         if hasattr(self, "key_drops"):
@@ -2340,6 +2664,7 @@ class Game:
 
         self.is_transitioning = True
         self.player.is_teleporting = True
+        self.player.cancel_bow_draw()
         into_basement = "basement" in os.path.basename(str(trigger.target_map)).lower()
         if into_basement:
             mode = "FALL"
@@ -2420,6 +2745,7 @@ class Game:
             if self.throne_key_state == "flesh_key":
                 self.throne_room_unlocked = True
                 self._unlock_throne_door_barrier(play_fx=True)
+                self._start_throne_door_cutscene(unlock_style="crimson")
                 self.audio.play_sfx("encounter")
                 self.audio.play_sfx("level_clear")
                 self.screen_shake_timer = max(self.screen_shake_timer, 0.45)
@@ -2436,6 +2762,7 @@ class Game:
             elif self.throne_key_state == "throne_key":
                 self.throne_room_unlocked = True
                 self._unlock_throne_door_barrier(play_fx=True)
+                self._start_throne_door_cutscene(unlock_style="gold")
                 self.audio.play_sfx("checkpoint_heal")
                 self.audio.play_sfx("level_clear")
                 self.timed_banners.push(
@@ -2447,6 +2774,7 @@ class Game:
                 )
                 print("[4F Throne Room] Unlocked with THRONE KEY!")
             elif self.throne_key_state == "unknown":
+                self.throne_room.trigger_locked_shake()
                 self.audio.play_sfx("block")
                 self.timed_banners.push(
                     "??? KEY DOES NOT FIT",
@@ -2455,6 +2783,7 @@ class Game:
                     accent_color=(220, 95, 110),
                 )
             else:
+                self.throne_room.trigger_locked_shake()
                 self.audio.play_sfx("block")
                 self.timed_banners.push(
                     "THRONE KEY REQUIRED",
@@ -2491,6 +2820,7 @@ class Game:
             self.is_main_world()
             and not self.sans_encounter_started
             and not self.boss_defeated.get("sans", False)
+            and not self.sans_spared
             and self.sans_boss is not None
             and isinstance(self.sans_boss, Sans)
             and self.sans_boss.can_talk(self.player)
@@ -2504,6 +2834,10 @@ class Game:
                 if npc.can_interact:
                     self._start_npc_dialogue(npc)
                     return
+
+        # 0c. Curated World Objects ([E] Chests, Wall Torches, 2F Shortcut Switch & Elevator)
+        if self.world_objects.handle_interact(self):
+            return
 
         # 1. Checkpoint Interaction ([E] -> Open 3-Slot Save Panel)
         for cp in self.checkpoints:
@@ -2637,6 +2971,7 @@ class Game:
         respawn_trigger.is_death_respawn = True
         self.is_transitioning = True
         self.player.is_teleporting = True
+        self.player.cancel_bow_draw()
         self.transition.start(
             respawn_trigger,
             mode="RESPAWN",
@@ -2753,6 +3088,22 @@ class Game:
         sub_view = self.world_surface.subsurface((crop_x, crop_y, crop_w, crop_h))
         pygame.transform.scale(sub_view, (WIDTH, HEIGHT), self.screen)
 
+    def screen_to_world(self, sx, sy):
+        """Convert screen-space mouse coordinates into world-space coordinates (zoom-aware)."""
+        z = float(self.zoom_scale)
+        if z > 1.001 and z == z:
+            sw, sh = self.world_surface.get_size()
+            crop_w = max(1, min(sw, int(round(sw / z))))
+            crop_h = max(1, min(sh, int(round(sh / z))))
+            fx = self.zoom_focus_world[0] - self.camera_x
+            fy = self.zoom_focus_world[1] - self.camera_y
+            crop_x = max(0, min(sw - crop_w, int(round(fx - crop_w * 0.5))))
+            crop_y = max(0, min(sh - crop_h, int(round(fy - crop_h * 0.5))))
+            wx = self.camera_x + crop_x + (float(sx) / max(1, WIDTH)) * crop_w
+            wy = self.camera_y + crop_y + (float(sy) / max(1, HEIGHT)) * crop_h
+            return wx, wy
+        return float(sx) + float(self.camera_x), float(sy) + float(self.camera_y)
+
     # ------------------------------------------------------------------
     # Persistent 3-Slot Local JSON Save System
     # ------------------------------------------------------------------
@@ -2777,8 +3128,10 @@ class Game:
         }
         return {
             "difficulty": normalize_difficulty(self.difficulty),
+            "player_name": save_manager.normalize_player_name(self.player_name),
             "play_time_seconds": float(self.play_time_seconds),
             "player": {
+                "player_name": save_manager.normalize_player_name(self.player_name),
                 "map_path": self.current_map_path,
                 "checkpoint_order": int(cp.order),
                 "checkpoint_name": str(cp.name),
@@ -2800,6 +3153,13 @@ class Game:
                 },
                 "outpost_cleared": bool(self.outpost_cleared),
                 "miniboss_defeated": bool(self.miniboss_defeated),
+                "slimes_killed": int(self.slimes_killed),
+                "sans_spared": bool(self.sans_spared),
+                "opened_chests": sorted(list(self.opened_chests)),
+                "broken_zones": sorted(list(self.broken_zones)),
+                "lit_torches": sorted(list(self.lit_torches)),
+                "cleared_ambushes": sorted(list(self.cleared_ambushes)),
+                "world_flags": {str(k): bool(v) for k, v in self.world_flags.items()},
                 "throne_key_state": str(self.throne_key_state),
                 "altar_choice": str(self.altar_choice),
                 "throne_room_unlocked": bool(self.throne_room_unlocked),
@@ -2840,6 +3200,20 @@ class Game:
 
         self.outpost_cleared = bool(world_data.get("outpost_cleared", False))
         self.miniboss_defeated = bool(world_data.get("miniboss_defeated", False))
+        self.player_name = save_manager.normalize_player_name(
+            player_data.get("player_name", save_data.get("player_name"))
+        )
+        try:
+            self.slimes_killed = max(0, int(world_data.get("slimes_killed", 0)))
+        except Exception:
+            self.slimes_killed = 0
+        self.sans_spared = bool(world_data.get("sans_spared", False))
+        self.opened_chests = set(str(x) for x in world_data.get("opened_chests", [])) if isinstance(world_data.get("opened_chests"), list) else set()
+        self.broken_zones = set(str(x) for x in world_data.get("broken_zones", [])) if isinstance(world_data.get("broken_zones"), list) else set()
+        self.lit_torches = set(str(x) for x in world_data.get("lit_torches", [])) if isinstance(world_data.get("lit_torches"), list) else set()
+        self.cleared_ambushes = set(str(x) for x in world_data.get("cleared_ambushes", [])) if isinstance(world_data.get("cleared_ambushes"), list) else set()
+        raw_wf = world_data.get("world_flags", {})
+        self.world_flags = {str(k): bool(v) for k, v in raw_wf.items()} if isinstance(raw_wf, dict) else {}
         raw_key = str(world_data.get("throne_key_state", "none")).lower()
         if raw_key not in ("none", "unknown", "throne_key", "flesh_key"):
             raw_key = "none"
@@ -2939,6 +3313,9 @@ class Game:
             if self.boss_defeated.get(boss_key, False) and charm_id in CHARM_DEFS:
                 if self.player.grant_charm(charm_id):
                     print(f"[Charms] Backfilled '{charm_id}' for defeated boss '{boss_key}'.")
+        if self.sans_spared and "true_soul" in CHARM_DEFS:
+            if self.player.grant_charm("true_soul"):
+                print("[Charms] Backfilled 'true_soul' for spared Sans.")
 
     def spawn_charm_drop(self, charm_id, pos):
         """Spawn a glowing bobbing charm drop if not already owned or already on the map."""
@@ -3033,9 +3410,11 @@ class Game:
         y_params = get_yamato_params(self.player)
         if y_params is None:
             return
+        diff_mult = float(get_difficulty_config(self.difficulty).get("player_damage_mult", 1.0))
         debug_mult = 3.0 if self.debug_mode else 1.0
         wave_dmg = round(
             self.player.base_attack_damage
+            * diff_mult
             * float(y_params.get("damage_mult", 1.25))
             * float(y_params.get("wave_damage_mult", 0.85))
             * debug_mult,
@@ -3223,15 +3602,25 @@ class Game:
         self.in_menu_settings = False
         self.in_menu_slots = False
         self.in_menu_difficulty = False
+        self.in_menu_name = False
+        try:
+            pygame.key.stop_text_input()
+        except Exception:
+            pass
+        self._disable_windows_ime()
         if isinstance(action, tuple):
             kind = action[0]
             if kind == "NEW_SLOT":
                 slot_id = int(action[1])
                 diff_id = normalize_difficulty(action[2] if len(action) >= 3 else DEFAULT_DIFFICULTY)
+                pname = save_manager.normalize_player_name(
+                    action[3] if len(action) >= 4 else save_manager.DEFAULT_PLAYER_NAME
+                )
                 save_manager.delete_slot(slot_id)
                 self._refresh_slots_cache()
                 self.active_slot_id = slot_id
                 self.difficulty = diff_id
+                self.player_name = pname
                 self.play_time_seconds = 0.0
                 self.new_game(map_path=TUTORIAL_PATH, is_tutorial=True)
                 self.state = State.PLAYING
@@ -3265,7 +3654,8 @@ class Game:
             if event.type == pygame.QUIT:
                 self.running = False
             elif event.type == getattr(pygame, "WINDOWFOCUSGAINED", -1):
-                self._disable_windows_ime()
+                if not self.in_menu_name:
+                    self._disable_windows_ime()
 
             if self.menu_fade_active:
                 continue
@@ -3279,6 +3669,23 @@ class Game:
                         s_choice = self.settings_menu.handle_event(event)
                         if s_choice == "BACK":
                             self.in_menu_settings = False
+                elif self.in_menu_name:
+                    res = self.name_input_menu.handle_event(event)
+                    if res is not None:
+                        kind, val = res
+                        try:
+                            pygame.key.stop_text_input()
+                        except Exception:
+                            pass
+                        self._disable_windows_ime()
+                        if kind == "BACK":
+                            self.in_menu_name = False
+                            self.in_menu_difficulty = True
+                        elif kind == "CONFIRM":
+                            self.in_menu_name = False
+                            self._start_menu_fade(
+                                ("NEW_SLOT", self.pending_new_slot_id, self.pending_new_difficulty, val)
+                            )
                 elif self.in_menu_difficulty:
                     res = self.difficulty_menu.handle_event(event)
                     if res is not None:
@@ -3287,7 +3694,14 @@ class Game:
                             self.in_menu_difficulty = False
                             self.in_menu_slots = True
                         elif kind == "SELECT":
-                            self._start_menu_fade(("NEW_SLOT", self.pending_new_slot_id, diff_id))
+                            self.pending_new_difficulty = diff_id
+                            self.in_menu_difficulty = False
+                            self.in_menu_name = True
+                            self.name_input_menu.open(initial_text="")
+                            try:
+                                pygame.key.start_text_input()
+                            except Exception:
+                                pass
                 elif self.in_menu_slots:
                     res = self.save_slot_menu.handle_event(event, self._slots_cache)
                     if res is not None:
@@ -3510,9 +3924,30 @@ class Game:
                         self.dialogue_box.handle_event(event)
                     continue
 
+                # Enlarged Full Map View ([M] / [ESC] closes cleanly without opening Pause Menu)
+                if self.minimap.enlarged:
+                    if event.type == pygame.KEYDOWN and event.key in (pygame.K_m, pygame.K_ESCAPE):
+                        self.minimap.close_enlarged()
+                        self.audio.play_sfx("prompt_pop")
+                    continue
+
                 if event.type == pygame.KEYDOWN:
-                    if event.key == pygame.K_m:
-                        self.minimap.toggle()
+                    if (
+                        event.key == pygame.K_m
+                        and not self.isTransitioning
+                        and not self.is_boss_intro_active()
+                        and not self.rift_cutscene_active
+                        and not self.basement_intro_active
+                        and not self.is_altar_ritual_active()
+                        and not self.throne_room.cutscene
+                    ):
+                        self.player.stop_block()
+                        self.player.cancel_bow_draw()
+                        self.player.velocity_x = 0.0
+                        self.player.holding_move_key = False
+                        self.minimap.toggle_enlarged()
+                        self.audio.play_sfx("prompt_pop")
+                        continue
                     if event.key in (pygame.K_F1, pygame.K_TAB):
                         self.debug_mode = not self.debug_mode
                         self.player.god_mode = self.debug_mode
@@ -3533,6 +3968,7 @@ class Game:
                         and not self.shop.active
                         and not self.dialogue_box.active
                         and not self.is_altar_ritual_active()
+                        and not self.throne_room.cutscene
                     ):
                         flying = self.player.toggle_fly()
                         print(f"[DEBUG] Fly/Noclip Mode: {'ON' if flying else 'OFF'}")
@@ -3545,8 +3981,10 @@ class Game:
                         and not self.rift_cutscene_active
                         and not self.basement_intro_active
                         and not self.is_altar_ritual_active()
+                        and not self.throne_room.cutscene
                     ):
                         self.player.stop_block()
+                        self.player.cancel_bow_draw()
                         self.inventory_ui.open()
                         continue
 
@@ -3591,6 +4029,7 @@ class Game:
                             continue
                         if not self.isTransitioning:
                             self.player.stop_block()
+                            self.player.cancel_bow_draw()
                             self.pause_menu.selected = 0
                             self.state = State.PAUSED
 
@@ -3601,9 +4040,12 @@ class Game:
                         and not self.rift_cutscene_active
                         and not self.basement_intro_active
                         and not self.is_altar_ritual_active()
+                        and not self.throne_room.cutscene
                     ):
                         if event.key == pygame.K_e:
                             self.handle_interact_key()
+                        elif event.key == pygame.K_f:
+                            self.player.start_block()
                         elif event.key == pygame.K_q:
                             self.player.start_dash()
                         elif event.key == pygame.K_r:
@@ -3622,6 +4064,10 @@ class Game:
                                     continue
                             self.player.jump(down_pressed=down_held)
 
+                elif event.type == pygame.KEYUP:
+                    if event.key == pygame.K_f:
+                        self.player.stop_block()
+
                 elif (
                     event.type == pygame.MOUSEBUTTONDOWN
                     and not self.player.is_teleporting
@@ -3630,17 +4076,24 @@ class Game:
                     and not self.rift_cutscene_active
                     and not self.basement_intro_active
                     and not self.is_altar_ritual_active()
+                    and not self.throne_room.cutscene
                 ):
                     if event.button == 1:
                         keys = pygame.key.get_pressed()
                         down_held = bool(keys[pygame.K_s] or keys[pygame.K_DOWN])
                         self.player.attack(down_pressed=down_held)
                     elif event.button == 3:
-                        self.player.start_block()
+                        aim_world = self.screen_to_world(*event.pos)
+                        self.player.start_bow_draw(aim_world)
 
                 elif event.type == pygame.MOUSEBUTTONUP:
-                    if event.button == 3:
-                        self.player.stop_block()
+                    if event.button == 3 and self.player.is_drawing_bow:
+                        aim_world = self.screen_to_world(*event.pos)
+                        arrow = self.player.release_bow_draw(aim_world)
+                        if arrow is not None:
+                            self.player_arrows.append(arrow)
+                            if len(self.player_arrows) > MAX_ACTIVE_ARROWS:
+                                self.player_arrows = self.player_arrows[-MAX_ACTIVE_ARROWS:]
 
             # ---------- 5. Game Over ----------
             elif self.state == State.GAME_OVER:
@@ -3680,6 +4133,107 @@ class Game:
                         seen.add(id(hb))
                         combined.append(hb)
         return combined
+
+    def _update_player_arrows(self, dt):
+        """
+        Advance all flying PlayerArrows via swept segment collision (`clipline`),
+        honoring solid walls / locked 4F Throne Room gate, Sans dodge/stamina rules,
+        and charm procs (BLUE SOUL full-charge KARMA, LORD'S EXULTATION Bleed).
+        """
+        if self.player_arrows:
+            alive_arrows = []
+            for arrow in self.player_arrows:
+                if not arrow.alive:
+                    continue
+                res = arrow.step_and_collide(dt, self.game_map, self.enemies)
+                if res is None:
+                    # Check swept hit against Crystals / Breakable Walls
+                    hit_wo, wo_pos = self.world_objects.check_arrow_hit(arrow, self)
+                    if hit_wo:
+                        arrow.alive = False
+                        self.bow_particles.spawn_hit_sparks(wo_pos[0], wo_pos[1], arrow.tint_key, count=8)
+                        continue
+                    if arrow.alive:
+                        alive_arrows.append(arrow)
+                    continue
+                kind, enemy, hit_pos = res
+                if kind == "wall":
+                    # Check if the wall struck was a BreakableWall!
+                    hit_wo, wo_pos = self.world_objects.check_arrow_hit(arrow, self)
+                    if hit_wo:
+                        self.bow_particles.spawn_hit_sparks(wo_pos[0], wo_pos[1], arrow.tint_key, count=8)
+                    else:
+                        self.bow_particles.spawn_wall_debris(
+                            hit_pos[0], hit_pos[1], arrow.vx, arrow.vy, arrow.tint_key
+                        )
+                        self.audio.play_sfx("block")
+                elif kind == "enemy" and enemy is not None and enemy.alive():
+                    if getattr(enemy, "hit_invuln_timer", 0.0) > 0.0 and getattr(enemy, "stamina", 0) <= 0:
+                        self.bow_particles.spawn_hit_sparks(hit_pos[0], hit_pos[1], arrow.tint_key, count=5)
+                        continue
+                    prev_stamina = getattr(enemy, "stamina", 0)
+                    enemy.be_attacked(arrow.damage)
+                    dodged = prev_stamina > 0 and getattr(enemy, "stamina", 0) < prev_stamina
+                    if not dodged:
+                        self.audio.play_sfx("hit")
+                        self.bow_particles.spawn_hit_sparks(
+                            hit_pos[0],
+                            hit_pos[1],
+                            arrow.tint_key,
+                            count=12 if arrow.is_full_charge else 7,
+                        )
+                        enemy_still_living = (
+                            enemy.alive()
+                            and getattr(enemy, "hp", 1.0) > 0.0
+                            and getattr(enemy, "state", "") != "DYING"
+                        )
+                        # BLUE SOUL: full-charged arrows inflict KARMA DoT
+                        k_params = get_karma_params(self.player)
+                        if k_params is not None and arrow.is_full_charge and enemy_still_living:
+                            enemy._karma_timer = float(k_params.get("karma_duration", 2.5))
+                            enemy._karma_interval = float(k_params.get("karma_tick_interval", 0.5))
+                            enemy._karma_damage = float(k_params.get("karma_tick_damage", 2.0))
+                            enemy._karma_tick = enemy._karma_interval
+                        # LORD'S EXULTATION: arrows accumulate Bleed (+25 full / +15 uncharged)
+                        ex_params = get_exultation_params(self.player)
+                        if ex_params is not None and enemy_still_living:
+                            bleed_add = (
+                                float(ex_params.get("bleed_per_hit", 25.0))
+                                if arrow.is_full_charge
+                                else 15.0
+                            )
+                            buildup = float(getattr(enemy, "_bleed_buildup", 0.0)) + bleed_add
+                            thresh = float(ex_params.get("bleed_threshold", 100.0))
+                            if buildup >= thresh:
+                                enemy._bleed_buildup = 0.0
+                                e_max_hp = float(
+                                    getattr(enemy, "max_hp", getattr(enemy, "max_health", 100.0))
+                                )
+                                raw_burst = round(e_max_hp * float(ex_params.get("bleed_pct_hp", 0.08)))
+                                min_b = float(ex_params.get("bleed_min_damage", 15.0))
+                                max_b = float(ex_params.get("bleed_max_damage", 35.0))
+                                burst_dmg = max(min_b, min(max_b, float(raw_burst)))
+                                if self.debug_mode:
+                                    burst_dmg *= 3.0
+                                prev_inv = getattr(enemy, "hit_invuln_timer", 0.0)
+                                if hasattr(enemy, "hit_invuln_timer"):
+                                    enemy.hit_invuln_timer = 0.0
+                                enemy.be_attacked(burst_dmg)
+                                if hasattr(enemy, "hit_invuln_timer") and enemy.alive():
+                                    enemy.hit_invuln_timer = max(prev_inv, 0.04)
+                                self.player.exultation_timer = float(
+                                    ex_params.get("exultation_duration", 4.5)
+                                )
+                                self.audio.play_sfx("jce_shatter")
+                                self._spawn_bleed_burst_particles(
+                                    enemy.hurtbox.centerx, enemy.hurtbox.centery, count=14
+                                )
+                            else:
+                                enemy._bleed_buildup = buildup
+                    else:
+                        self.bow_particles.spawn_hit_sparks(hit_pos[0], hit_pos[1], arrow.tint_key, count=5)
+            self.player_arrows = alive_arrows[-MAX_ACTIVE_ARROWS:]
+        self.bow_particles.update(dt)
 
     def resolve_combat_collisions(self):
         """Resolve active Hitbox collisions against Hurtboxes and ParryBoxes"""
@@ -3986,10 +4540,11 @@ class Game:
 
     def _on_sans_dialogue_finished(self):
         """
-        Called the instant the final Pre-Boss Dialogue line closes:
+        Called the instant any hostile Sans dialogue branch finishes:
         start the Sans battle in-place inside 1F Judgement Hall (no map switch),
-        launch the 1.40x Intro Cutscene + Title Card, and queue Megalovania for battle start.
+        launch the 1.40x Intro Cutscene + Title Card (exact-frame BGM), and lock barriers.
         """
+        self.sans_encounter_started = True
         self._lock_judgement_left_barrier()
         self._lock_judgement_right_barrier()
         if self.sans_boss is not None and isinstance(self.sans_boss, Sans):
@@ -4004,25 +4559,125 @@ class Game:
             self.sans_boss.begin_intro_cutscene()
             self.sans_bgm_pending = False
 
+    def _on_sans_spared(self):
+        """Pacifist completion (slimes_killed == 0): grant TRUE SOUL, unlock eastern corridor & sewer hole, no battle."""
+        self.sans_spared = True
+        self.sans_encounter_started = False
+        self.level_cleared = True
+        self.stage_cleared = True
+        self.cleared_stages[self.map_name()] = True
+        self._unlock_judgement_left_barrier()
+        self._unlock_judgement_right_barrier(play_fx=True)
+        # Immediately unlock the 1F sewer hole & stage portals on the pacifist route (without SANS DEFEATED banner!)
+        for trig in self.triggers:
+            trig.unlocked = True
+            trig.unlock_anim_timer = 0.65
+        for cp in self.checkpoints:
+            if cp.is_boss_victory_cp:
+                cp.hidden = False
+        self.boss = None
+        if self.hud is not None:
+            self.hud.boss = None
+        newly_granted = self.player.grant_charm("true_soul")
+        self.audio.play_sfx("checkpoint_heal")
+        self.audio.play_sfx("level_clear")
+        if self.sans_boss is not None:
+            self.vfx_group.add(HealVFX(self.sans_boss.pos_x, self.sans_boss.pos_y, duration=0.95))
+        if newly_granted:
+            self.timed_banners.push(
+                "CHARM ACQUIRED: TRUE SOUL [B]",
+                subtitle="SANS SPARED YOU",
+                style="charm",
+                duration=4.0,
+                accent_color=(255, 230, 109),
+            )
+        print(f"[Sans Pacifist] Spared! slimes_killed={self.slimes_killed}, granted TRUE SOUL & unlocked corridor.")
+
     def _trigger_seamless_sans_encounter(self):
-        """Triggered by pressing [E] near peaceful Sans: locks barriers & opens Pre-Boss Dialogue."""
-        self.sans_encounter_started = True
-        self._lock_judgement_left_barrier()
-        self._lock_judgement_right_barrier()
+        """
+        Triggered by pressing [E] near peaceful Sans:
+        opens the interactive branching dialogue tree (A是主角_EN.docx) using player_name & slimes_killed.
+        """
+        self.player.velocity_x = 0.0
+        self.player.holding_move_key = False
+        self.player.stop_block()
+        self.player.cancel_bow_draw()
         if self.sans_boss is None or not isinstance(self.sans_boss, Sans) or not self.sans_boss.alive():
             self._spawn_peaceful_judgement_sans()
-        self.boss = self.sans_boss
         self.sans_boss.start_pre_battle_wait()
 
-        self.dialogue_box.start(
-            [
-                "* it's a beautiful day outside.",
-                "* birds are singing, flowers are blooming...",
-                "* on days like these, kids like you...",
-                "* Should be burning in hell.",
-            ],
-            on_complete=self._on_sans_dialogue_finished,
-        )
+        pname = save_manager.normalize_player_name(self.player_name)
+
+        def _start_fight_immediately():
+            self.dialogue_box.reset()
+            self._on_sans_dialogue_finished()
+            return False
+
+        def _check_slime_count():
+            return "pacifist" if int(self.slimes_killed) == 0 else "liar"
+
+        nodes = {
+            "start": {
+                "lines": ["* it's a beautiful day outside ... wait, who are you?"],
+                "choices": [
+                    {"label": f"i'm {pname}", "next": "r1_name"},
+                    {"label": "And who are you?", "next": "r1_who"},
+                ],
+            },
+            "r1_name": {
+                "lines": ["* you don't look like you're from this world. how did you get here?"],
+                "choices": [
+                    {"label": "Please help me get home", "next": "r2_help"},
+                    {"label": "I just killed a few slimes, what should I do now?", "next": "r2_kill"},
+                ],
+            },
+            "r1_who": {
+                "lines": [
+                    "* can't you see my dialogue box? i'm sans. looks like you ended up here by accident. need some help?"
+                ],
+                "choices": [
+                    {"label": "Please help me get home", "next": "r2_help"},
+                    {"label": "I just killed a few slimes, what should I do now?", "next": "r2_kill"},
+                ],
+            },
+            "r2_kill": {
+                "lines": ['* what do you mean "kill" ?'],
+                "highlight_last": True,
+                "on_finish": self._on_sans_dialogue_finished,
+            },
+            "r2_help": {
+                "lines": ["* do i look strong to you?"],
+                "choices": [
+                    {"label": "Yep", "next": "r3_yep"},
+                    {"label": "I don't know", "next": "r2_idk"},
+                ],
+            },
+            "r2_idk": {
+                "lines": ["* why don't you find out for yourself?"],
+                "highlight_last": True,
+                "on_finish": self._on_sans_dialogue_finished,
+            },
+            "r3_yep": {
+                "lines": ["* let me think about it. did you kill any slimes on your way here?"],
+                "choices": [
+                    {"label": "Yes", "on_select": _start_fight_immediately},
+                    {"label": "No", "on_select": _check_slime_count},
+                ],
+            },
+            "liar": {
+                "lines": ["* you damn liar"],
+                "highlight_last": True,
+                "on_finish": self._on_sans_dialogue_finished,
+            },
+            "pacifist": {
+                "lines": [
+                    "* true, if you'd lied just now, you'd be dead where you stand :)",
+                    "* take this",
+                ],
+                "on_finish": self._on_sans_spared,
+            },
+        }
+        self.dialogue_box.start_tree(nodes, start_id="start", speaker="sans", voice="sans_blip")
 
     def update(self, raw_dt):
         raw_dt = max(0.0, min(float(raw_dt), 0.05))
@@ -4041,6 +4696,8 @@ class Game:
                 self.save_slot_menu.update(raw_dt)
             if self.in_menu_difficulty:
                 self.difficulty_menu.update(raw_dt)
+            if self.in_menu_name:
+                self.name_input_menu.update(raw_dt)
             if self.menu_fade_active:
                 self.menu_fade_alpha = min(255.0, self.menu_fade_alpha + (255.0 / 0.42) * raw_dt)
                 if self.menu_fade_alpha >= 255.0:
@@ -4068,6 +4725,15 @@ class Game:
         if self.inventory_ui.open_flag:
             self.inventory_ui.update(raw_dt)
             self.hud.update(raw_dt)
+            return
+
+        if self.minimap.enlarged:
+            self.minimap.update(raw_dt)
+            self.hud.update(raw_dt)
+            return
+
+        if self.throne_room.cutscene:
+            self._update_throne_door_cutscene(raw_dt)
             return
 
         if self.charm_acquire_timer > 0.0:
@@ -4175,14 +4841,18 @@ class Game:
             self.player.holding_move_key = False
             self.player.is_attacking = False
             self.player.is_blocking = False
+            self.player.cancel_bow_draw()
             self.player.sync_boxes()
         elif self.is_boss_intro_active() or (self.blood_altar is not None and self.blood_altar.ritual_active):
             self.player.velocity_x = 0.0
             self.player.holding_move_key = False
             self.player.is_attacking = False
             self.player.is_blocking = False
+            self.player.cancel_bow_draw()
             self.player.sync_boxes()
         else:
+            if self.player.is_drawing_bow:
+                self.player.update_bow_aim(self.screen_to_world(*pygame.mouse.get_pos()))
             self.player.update(
                 dt=scaled_dt,
                 raw_dt=raw_dt,
@@ -4193,7 +4863,34 @@ class Game:
 
         # 6. Update Checkpoints, Torch Stand, Blood Altar, Acid Pits & Portals interaction zones
         self.update_checkpoints_and_portals(raw_dt)
+        self.throne_room.update(raw_dt)
+        self.minimap.update(raw_dt)
         self.flashlight.update_fade(self.is_basement(), raw_dt)
+        if self.ruins_fx.active:
+            shake_amt = self.screen_shake_intensity if self.screen_shake_timer > 0.0 else 0.0
+            self.ruins_fx.update(
+                scaled_dt,
+                self.camera_x,
+                self.camera_y,
+                WIDTH,
+                HEIGHT,
+                player=self.player,
+                shake=shake_amt,
+            )
+        if self.throne_fx.active:
+            def _storm_shake(intensity, duration):
+                self.screen_shake_intensity = max(self.screen_shake_intensity, float(intensity))
+                self.screen_shake_timer = max(self.screen_shake_timer, float(duration))
+
+            self.throne_fx.update(
+                scaled_dt,
+                self.camera_x,
+                self.camera_y,
+                WIDTH,
+                HEIGHT,
+                player=self.player,
+                on_shake=_storm_shake,
+            )
         if self.torch_stand is not None:
             self.torch_stand.update(raw_dt, self.player)
         if self.blood_altar is not None:
@@ -4314,7 +5011,6 @@ class Game:
         if self.is_main_world():
             if not self.outpost_cleared and self._outpost_alive_count() == 0:
                 self.outpost_cleared = True
-                self.audio.play_sfx("level_clear")
             if (
                 self.sans_encounter_started
                 and not self.boss_defeated.get("sans", False)
@@ -4581,8 +5277,10 @@ class Game:
         self._update_bleed_particles(raw_dt)
         update_coins(self.coins_group, scaled_dt, self.player, self.vfx_group)
 
-        # 9. Resolve combat collisions
+        # 9. Resolve combat collisions, swept player arrows & curated world traps/crystals
         self.resolve_combat_collisions()
+        self._update_player_arrows(scaled_dt)
+        self.world_objects.update(scaled_dt, raw_dt, self)
 
         # 10. Update HUD & Camera
         self.hud.update(raw_dt)
@@ -4599,6 +5297,9 @@ class Game:
             if self.in_menu_settings:
                 self.main_menu.draw_void_background(self.screen)
                 self.settings_menu.draw(self.screen)
+            elif self.in_menu_name:
+                self.main_menu.draw_void_background(self.screen)
+                self.name_input_menu.draw(self.screen)
             elif self.in_menu_difficulty:
                 self.main_menu.draw_void_background(self.screen)
                 self.difficulty_menu.draw(self.screen)
@@ -4652,11 +5353,16 @@ class Game:
                     self.world_surface, self.camera_x, self.camera_y
                 )
 
-            # 1b. Draw Judgement Hall, 4F Throne Room Gate, Sanctum Vestibule & Vergil Arena energy barriers
+            # 1b. Draw Judgement Hall, 4F Throne Room Masonry Wall & Double Doors, Vestibule & Vergil barriers
             if self.is_main_world():
                 self._draw_energy_barrier(self.world_surface, self.judgement_hall_lock_rect)
                 self._draw_energy_barrier(self.world_surface, self.judgement_hall_right_lock_rect)
-                self._draw_throne_door_barrier(self.world_surface, self.throne_door_lock_rect)
+                self.throne_room.draw_wall_and_door(
+                    self.world_surface,
+                    self.camera_x,
+                    self.camera_y,
+                    key_state=self.throne_key_state,
+                )
             elif self.is_vestibule():
                 self._draw_energy_barrier(self.world_surface, self.vestibule_left_lock_rect)
                 self._draw_energy_barrier(self.world_surface, self.vestibule_right_lock_rect)
@@ -4739,6 +5445,11 @@ class Game:
                     drawn_boss_extras.add(id(b))
                     b.draw_extras(self.world_surface, self.camera_x, self.camera_y)
 
+            # 4b. Curated World Objects (traps, crystals, chests, torches, bounce pads, light bridges, breakables)
+            self.world_objects.draw_world(
+                self.world_surface, self.camera_x, self.camera_y, self.font_prompt
+            )
+
             # 5. Draw all active sprites (Player, Boss, Slimers, Tutorial Targets)
             for sprite in self.all_sprites:
                 if sprite.alive():
@@ -4746,6 +5457,11 @@ class Game:
                         sprite.image,
                         sprite.rect.move(-self.camera_x, -self.camera_y),
                     )
+            # 5a. Player Bow (when drawing / recoiling), flying swept arrows & arrow impact particles
+            draw_player_bow_in_world(self.world_surface, self.player, self.camera_x, self.camera_y)
+            for arrow in self.player_arrows:
+                arrow.draw(self.world_surface, self.camera_x, self.camera_y)
+            self.bow_particles.draw(self.world_surface, self.camera_x, self.camera_y)
             for pit in self.acid_pits:
                 pit.draw(self.world_surface, self.camera_x, self.camera_y)
             for mob in self.regular_enemies:
@@ -4775,6 +5491,7 @@ class Game:
             if (
                 self.is_main_world()
                 and not self.sans_encounter_started
+                and not self.sans_spared
                 and not self.dialogue_box.active
                 and self.sans_boss is not None
                 and isinstance(self.sans_boss, Sans)
@@ -4790,12 +5507,78 @@ class Game:
                     self.font_prompt,
                 )
 
-            # 5c. Floating '[E] LOCKED' / '[E] UNLOCK' prompt at 4F Throne Room Gate
+            # 6. Draw all VFX (Midground Slashes, Heal particles, Portal particles, Pixel Ink-Splash Parry)
+            for vfx in self.vfx_group:
+                vfx.draw(self.world_surface, self.camera_x, self.camera_y)
+
+            # 6a. Multi-floor Castle Atmosphere (main_world.tmx ONLY — strictly BELOW Throne Room shadow, [E] prompts & HUD!)
+            if self.is_main_world():
+                # 6a1. 2F Library localized twilight shadow + lit wall torch warm glow cutouts
+                if self.dark_areas:
+                    rects_2f = [r for r, _ in self.dark_areas]
+                    for torch in self.world_objects.torches:
+                        if torch.lit and any(torch.rect.colliderect(r) for r in rects_2f):
+                            self.dark_overlay.add_glow(
+                                torch.rect.centerx - self.camera_x,
+                                torch.rect.centery - self.camera_y,
+                                torch.radius,
+                                DARK_AREA_TORCH_GLOW,
+                            )
+                    for cp in self.checkpoints:
+                        if not cp.hidden and any(cp.rect.colliderect(r) for r in rects_2f):
+                            self.dark_overlay.add_light(
+                                cp.rect.centerx - self.camera_x,
+                                cp.rect.centery - self.camera_y,
+                                radius=75,
+                            )
+                    for npc in self.npcs:
+                        nrect = getattr(npc, "rect", None)
+                        if nrect is not None and any(nrect.colliderect(r) for r in rects_2f):
+                            self.dark_overlay.add_light(
+                                nrect.centerx - self.camera_x,
+                                nrect.centery - self.camera_y,
+                                radius=75,
+                            )
+                    self.dark_overlay.draw(
+                        self.world_surface,
+                        self.dark_areas,
+                        self.player,
+                        self.camera_x,
+                        self.camera_y,
+                        dt=getattr(self, "_last_dt", 1 / 60),
+                    )
+                    for mob in self.regular_enemies:
+                        if mob.alive() and hasattr(mob, "draw_glow"):
+                            mob.draw_glow(self.world_surface, self.camera_x, self.camera_y)
+
+                # 6a2. 3F Ruins cold mist, cold blue tint, plaster debris & water drips
+                if self.ruins_fx.active:
+                    self.ruins_fx.draw(self.world_surface, self.camera_x, self.camera_y)
+
+                # 6a3. 4F Throne Hall progressive crimson-violet tint, embers, storm, chandelier/king glow & vignette
+                if self.throne_fx.active:
+                    self.throne_fx.draw(
+                        self.world_surface,
+                        self.camera_x,
+                        self.camera_y,
+                        player=self.player,
+                        triggers=self.triggers,
+                        npcs=self.npcs,
+                        rockfalls=self.world_objects.rockfalls,
+                        throne_room_sealed=self.throne_room.sealed,
+                    )
+
+            # 6b. 4F Throne Room Chamber Shadow (drawn AFTER 4F ambience, BEFORE locked door prompt)
+            if self.is_main_world() and self.throne_room.active:
+                self.throne_room.draw_shadow(self.world_surface, self.camera_x, self.camera_y)
+
+            # 6c. Floating '[E] LOCKED' / '[E] UNLOCK' prompt at 4F Throne Room Gate (ALWAYS above room shadow!)
             if (
                 self.is_main_world()
                 and self.throne_door_lock_rect is not None
                 and not self.throne_room_unlocked
                 and not self.dialogue_box.active
+                and not self.throne_room.cutscene
                 and self.player.collision_rect.colliderect(self.throne_door_interact_rect)
             ):
                 gate_label = (
@@ -4805,17 +5588,13 @@ class Game:
                 )
                 draw_floating_prompt_box(
                     self.world_surface,
-                    self.throne_door_lock_rect.centerx + 16,
-                    int(THRONE_ROOM_FLOOR_Y) - 118,
+                    self.throne_door_lock_rect.centerx,
+                    int(self.throne_door_lock_rect.top) - 18,
                     self.camera_x,
                     self.camera_y,
                     gate_label,
                     self.font_prompt,
                 )
-
-            # 6. Draw all VFX (Midground Slashes, Heal particles, Portal particles, Pixel Ink-Splash Parry)
-            for vfx in self.vfx_group:
-                vfx.draw(self.world_surface, self.camera_x, self.camera_y)
 
             # 7. Draw black radial manga speed lines during Perfect Parry
             self.draw_parry_speed_lines(self.world_surface)
@@ -4849,6 +5628,7 @@ class Game:
                         self.flashlight.add_light(
                             npc_rect.centerx - self.camera_x, npc_rect.centery - self.camera_y
                         )
+                self.world_objects.register_lights(self.flashlight, self.camera_x, self.camera_y)
                 self.flashlight.draw(
                     self.world_surface,
                     self.player,
@@ -4862,6 +5642,38 @@ class Game:
                 for mob in self.regular_enemies:
                     if mob.alive() and hasattr(mob, "draw_glow"):
                         mob.draw_glow(self.world_surface, self.camera_x, self.camera_y)
+
+            # 7b1. Glowing Crystals, Light Bridges, Bounce Mushrooms, Wall Torch prompts & Signs above darkness
+            if (
+                self.state == State.PLAYING
+                and not self.dialogue_box.active
+                and not self.waygate_modal.active
+                and not self.altar_modal.active
+            ):
+                self.world_objects.draw_above_darkness(
+                    self.world_surface, self.camera_x, self.camera_y, self.font_prompt
+                )
+
+            # 7b2. Bow reticle, dashed trajectory preview, full-charge star glint, arrow tips & Q2 quiver pips
+            # Drawn AFTER sewer darkness overlay so aiming stays crystal-clear even without TORCH!
+            if (
+                self.state == State.PLAYING
+                and not self.dialogue_box.active
+                and not self.waygate_modal.active
+                and not self.altar_modal.active
+                and not self.inventory_ui.open_flag
+                and not self.save_panel_open
+                and not self.shop.active
+            ):
+                draw_bow_overlay_above_darkness(
+                    self.world_surface,
+                    self.player,
+                    self.player_arrows,
+                    self.camera_x,
+                    self.camera_y,
+                    self.player.bow_aim_world,
+                    elapsed=pygame.time.get_ticks() * 0.001,
+                )
 
             # 7c. Floating Portal Prompts ([E] ENTER, [E] RETURN TO 1F, [E] RETURN, [S + SPACE])
             # Drawn AFTER sewer darkness overlay so prompts remain crisp with or without TORCH!
@@ -4949,11 +5761,29 @@ class Game:
             # ==================== Pass 3: Render Fixed Top-Layer HUD & UI onto self.screen ====================
             self.hud.draw_gameplay_hud(self.screen)
 
-            # Top-right minimap (HUD layer: not zoomed, not darkened); hidden in boss arenas & boss intro
-            if not self.is_boss_arena() and not self.is_boss_intro_active():
+            # Top-right minimap (HUD layer: not zoomed, not darkened); hidden in boss arenas, boss intro & enlarged mode
+            _mm_crumbles = list(self.world_objects.crumbles) + list(self.world_objects.light_bridges)
+            _mm_torches = list(self.world_objects.torches)
+            _mm_hidden = self.throne_room.hidden_rects() if self.is_main_world() else ()
+            if not self.is_boss_arena() and not self.is_boss_intro_active() and not self.minimap.enlarged:
                 self.minimap.draw(
-                    self.screen, self.game_map, self.player, self.camera_x, self.camera_y
+                    self.screen,
+                    self.game_map,
+                    self.player,
+                    self.camera_x,
+                    self.camera_y,
+                    lifts=self.lifts,
+                    crumbles=_mm_crumbles,
+                    torches=_mm_torches,
+                    hidden=_mm_hidden,
+                    checkpoints=self.checkpoints,
+                    active_checkpoint=self.active_checkpoint,
+                    triggers=self.triggers,
                 )
+
+            # 4F Throne Room unlock reveal title overlay
+            if self.is_main_world() and self.throne_room.cutscene:
+                self.throne_room.draw_title(self.screen, self.font_title_main)
 
             if self.tutorial_manager is not None:
                 self.tutorial_manager.draw_hud_banner(self.screen, self.hud)
@@ -5024,28 +5854,6 @@ class Game:
                     pos_info, False, (0, 255, 120)
                 )
                 self.screen.blit(info_surf, (24, HEIGHT - 36))
-
-            # Keep only the active non-boss Slime Outpost counter while Slimers remain alive;
-            # all Boss/Miniboss defeat notifications are handled exclusively by self.timed_banners (4.0s auto-fade).
-            if self.is_main_world() and not (
-                self.boss is not None and self.boss.alive()
-            ):
-                total_slimes = max(1, self._outpost_spawn_count())
-                rem_slimes = self._outpost_alive_count()
-                if not self.outpost_cleared and rem_slimes > 0:
-                    obj_text = f"SLIME OUTPOST: DEFEAT ALL SLIMERS ({total_slimes - rem_slimes} / {total_slimes})"
-                    obj_surf = self.hud.font_hud.render(obj_text, False, (195, 245, 210))
-                    ow = obj_surf.get_width() + 24
-                    oh = obj_surf.get_height() + 12
-                    ox = (WIDTH - ow) // 2
-                    oy = 22
-                    pill = pygame.Surface((ow, oh), pygame.SRCALPHA)
-                    pill.fill((14, 18, 30, 195))
-                    self.screen.blit(pill, (ox, oy))
-                    pygame.draw.rect(
-                        self.screen, (90, 210, 125), (ox, oy, ow, oh), 2, border_radius=4
-                    )
-                    self.screen.blit(obj_surf, (ox + 12, oy + 6))
 
             if self.state == State.PAUSED:
                 self.screen.blit(self.pause_overlay, (0, 0))
@@ -5216,6 +6024,7 @@ class Game:
         if (
             self.state == State.PLAYING
             and not self.inventory_ui.open_flag
+            and not self.minimap.enlarged
             and not self.save_panel_open
             and not self.waygate_modal.active
             and not self.altar_modal.active
@@ -5223,6 +6032,26 @@ class Game:
             and not self.dialogue_box.active
         ):
             self.timed_banners.draw(self.screen)
+
+        # Centered Enlarged Full Map View ([M] toggle, strictly above darkness & HUD)
+        if self.minimap.enlarged and self.state == State.PLAYING:
+            _mm_crumbles = list(self.world_objects.crumbles) + list(self.world_objects.light_bridges)
+            _mm_torches = list(self.world_objects.torches)
+            _mm_hidden = self.throne_room.hidden_rects() if self.is_main_world() else ()
+            self.minimap.draw_enlarged(
+                self.screen,
+                self.game_map,
+                self.player,
+                self.camera_x,
+                self.camera_y,
+                lifts=self.lifts,
+                crumbles=_mm_crumbles,
+                torches=_mm_torches,
+                hidden=_mm_hidden,
+                checkpoints=self.checkpoints,
+                active_checkpoint=self.active_checkpoint,
+                triggers=self.triggers,
+            )
 
         # Inventory & Charms UI overlay ([B])
         if self.inventory_ui.open_flag and self.state == State.PLAYING:

@@ -31,7 +31,8 @@ class Player(pygame.sprite.Sprite):
         self.player_hp = 100
         self.player_stamina = 100
         self.player_speed = PLAYER_SPEED
-        self.base_attack_damage = 12
+        self.base_attack_damage = 10
+        self.bow_base_damage = 8.0
 
         # Fixed jump height, gravity, Pogo bounce & Drop-Through platform state
         self.jump_velocity = PLAYER_JUMP_VELOCITY
@@ -108,6 +109,20 @@ class Player(pygame.sprite.Sprite):
         self.flasks = 3
         self.flask_heal_ratio = 0.20
         self.coins = 0  # 金幣：死亡重生不清除，開新遊戲才歸零
+
+        # Right-Click (RMB) Bow Aiming & Q2 4-Arrow Auto-Regen Quiver
+        self.max_arrows = 4
+        self.arrows = 4
+        self.arrow_regen_timer = 0.0
+        self.is_drawing_bow = False
+        self.bow_charge_timer = 0.0
+        self.bow_charge_ratio = 0.0
+        self.bow_full_notified = False
+        self.bow_full_flash_timer = 0.0
+        self.bow_cooldown = 0.0
+        self.bow_release_timer = 0.0
+        self.bow_aim_angle = 0.0
+        self.bow_aim_world = None
         self.is_drinking = False
         self.drink_timer = 0.0
         self.drink_duration = 0.88
@@ -372,6 +387,124 @@ class Player(pygame.sprite.Sprite):
         self.is_drinking = False
         self.drink_timer = 0.0
         self.drink_healed = False
+        self.cancel_bow_draw()
+        self.refill_quiver()
+
+    def refill_quiver(self):
+        self.arrows = self.max_arrows
+        self.arrow_regen_timer = 0.0
+
+    def cancel_bow_draw(self):
+        """Immediately cancel bow drawing without firing an arrow or consuming quiver ammo."""
+        self.is_drawing_bow = False
+        self.bow_charge_timer = 0.0
+        self.bow_charge_ratio = 0.0
+        self.bow_full_notified = False
+        self.bow_full_flash_timer = 0.0
+
+    def update_bow_aim(self, aim_world_pos):
+        """Update world-space aim target, bow angle, and horizontal facing while drawing."""
+        if aim_world_pos is None:
+            return
+        from bow_system import get_player_bow_pivot
+
+        wx, wy = float(aim_world_pos[0]), float(aim_world_pos[1])
+        self.bow_aim_world = (wx, wy)
+        if self.is_drawing_bow:
+            self.flip = wx < self.pos_x
+        px, py = get_player_bow_pivot(self)
+        dx = wx - px
+        dy = wy - py
+        if dx * dx + dy * dy > 1.0:
+            self.bow_aim_angle = math.atan2(dy, dx)
+        else:
+            self.bow_aim_angle = math.pi if self.flip else 0.0
+
+    def start_bow_draw(self, aim_world_pos=None):
+        """Begin holding RMB to draw & aim the bow (requires >= 1 arrow in Q2 quiver)."""
+        if (
+            self.is_drawing_bow
+            or self.is_drinking
+            or self.is_dashing
+            or self.is_attacking
+            or self.is_blocking
+            or self.is_teleporting
+            or self.is_flying
+            or self.bow_cooldown > 0.0
+        ):
+            return False
+        if self.arrows <= 0:
+            from audio_manager import get_audio
+
+            get_audio().play_sfx("block")
+            return False
+        self.is_drawing_bow = True
+        self.bow_charge_timer = 0.0
+        self.bow_charge_ratio = 0.0
+        self.bow_full_notified = False
+        self.bow_full_flash_timer = 0.0
+        if aim_world_pos is not None:
+            self.update_bow_aim(aim_world_pos)
+        else:
+            self.bow_aim_angle = math.pi if self.flip else 0.0
+        return True
+
+    def release_bow_draw(self, aim_world_pos=None):
+        """
+        Release held RMB to fire a PlayerArrow using current charge ratio.
+        Damage order: bow_base(8) * charge_mult(0.5..1.0 / 1.5) * diff_player_mult * parry_mult * charm_mult * debug_mult.
+        Returns PlayerArrow or None if not drawing.
+        """
+        if not self.is_drawing_bow:
+            return None
+        from bow_system import (
+            BOW_SHOT_COOLDOWN,
+            BOW_RELEASE_ANIM_TIME,
+            PlayerArrow,
+            compute_bow_ballistics,
+            get_bow_charm_tint,
+            get_player_bow_pivot,
+        )
+        from charms import get_attack_damage_mult
+        from difficulty import get_difficulty_config
+        from audio_manager import get_audio
+
+        if aim_world_pos is not None:
+            self.update_bow_aim(aim_world_pos)
+
+        speed, grav, charge_mult, is_full = compute_bow_ballistics(self.bow_charge_ratio)
+        diff_mult = float(get_difficulty_config(self.difficulty_id).get("player_damage_mult", 1.0))
+        parry_mult = PARRY_BUFF_MULTIPLIER if self.parry_damage_buff else 1.0
+        charm_mult = get_attack_damage_mult(self)
+        debug_mult = 3.0 if self.god_mode else 1.0
+        final_damage = max(
+            1.0,
+            round(self.bow_base_damage * charge_mult * diff_mult * parry_mult * charm_mult * debug_mult, 2),
+        )
+
+        ang = float(self.bow_aim_angle)
+        px, py = get_player_bow_pivot(self)
+        mx = px + math.cos(ang) * 18.0
+        my = py + math.sin(ang) * 18.0
+        tint = get_bow_charm_tint(self, is_full_charge=is_full)
+
+        arrow = PlayerArrow(
+            x=mx,
+            y=my,
+            vx=math.cos(ang) * speed,
+            vy=math.sin(ang) * speed,
+            gravity=grav,
+            damage=final_damage,
+            is_full_charge=is_full,
+            tint_key=tint,
+        )
+
+        self.arrows = max(0, self.arrows - 1)
+        self.bow_cooldown = BOW_SHOT_COOLDOWN
+        self.bow_release_timer = BOW_RELEASE_ANIM_TIME
+        self.cancel_bow_draw()
+        get_audio().play_sfx("yamato_slash" if is_full else "slash")
+        return arrow
 
     def reset_state_on_respawn(self, spawn_x=None, spawn_y=None):
         if spawn_x is not None and spawn_y is not None:
@@ -426,6 +559,10 @@ class Player(pygame.sprite.Sprite):
         self.afterimage_spawn_timer = 0.0
         self.afterimages.clear()
         self.buff_particles.clear()
+        self.cancel_bow_draw()
+        self.refill_quiver()
+        self.bow_cooldown = 0.0
+        self.bow_release_timer = 0.0
         self._clear_attack_hitbox()
         self.animator.play("idle", force_reset=True)
         self.image = self.animator.update_get_image(
@@ -442,6 +579,8 @@ class Player(pygame.sprite.Sprite):
         """
         if self.is_drinking or self.is_dashing or self.is_attacking or self.is_blocking or self.is_teleporting:
             return
+        if self.is_drawing_bow:
+            self.cancel_bow_draw()
         if not self.on_ground:
             self.status_text = "MUST BE ON GROUND TO HEAL"
             self.status_timer = 0.70
@@ -462,6 +601,7 @@ class Player(pygame.sprite.Sprite):
 
     def toggle_fly(self):
         self.is_flying = not self.is_flying
+        self.cancel_bow_draw()
         self.is_dashing = False
         self.dash_timer = 0.0
         self.is_drinking = False
@@ -544,6 +684,8 @@ class Player(pygame.sprite.Sprite):
     def start_block(self):
         if self.is_drinking:
             return
+        if self.is_drawing_bow:
+            self.cancel_bow_draw()
         if self.is_attacking:
             self.is_attacking = False
             self.is_down_slashing = False
@@ -552,7 +694,9 @@ class Player(pygame.sprite.Sprite):
         if not self.is_blocking:
             self.is_blocking = True
             if self.parry_cooldown <= 0.0:
-                self.parry_timer = PARRY_WINDOW
+                from charms import get_parry_window_bonus
+
+                self.parry_timer = PARRY_WINDOW + get_parry_window_bonus(self)
             else:
                 self.parry_timer = 0.0
 
@@ -563,7 +707,7 @@ class Player(pygame.sprite.Sprite):
             self.parry_cooldown = PARRY_COOLDOWN
 
     def attack(self, down_pressed=None):
-        if self.parry_cancel_timer > 0.0 or self.is_drinking:
+        if self.parry_cancel_timer > 0.0 or self.is_drinking or self.is_drawing_bow:
             return
         # Allow instant Action Cancel out of block right after a Perfect Parry!
         if self.is_blocking and self.parry_damage_buff:
@@ -609,6 +753,7 @@ class Player(pygame.sprite.Sprite):
             self.dash_dir = -1 if self.facing_dir < 0 else 1
 
         self.flip = self.dash_dir < 0
+        self.cancel_bow_draw()
         self.is_blocking = False
         self.parry_timer = 0.0
         self.is_attacking = False
@@ -703,10 +848,12 @@ class Player(pygame.sprite.Sprite):
                 else self.active_attack_multiplier
             )
             from charms import get_attack_damage_mult, get_yamato_params
+            from difficulty import get_difficulty_config
 
+            diff_mult = float(get_difficulty_config(self.difficulty_id).get("player_damage_mult", 1.0))
             debug_mult = 3.0 if self.god_mode else 1.0
             charm_mult = get_attack_damage_mult(self)
-            final_damage = round(self.base_attack_damage * mult * charm_mult * debug_mult, 2)
+            final_damage = round(self.base_attack_damage * mult * diff_mult * charm_mult * debug_mult, 2)
 
             if self.is_down_slashing:
                 down_offset_y = 20.0
@@ -917,6 +1064,8 @@ class Player(pygame.sprite.Sprite):
             if self.is_drinking:
                 self.is_drinking = False
                 self.drink_timer = 0.0
+            if self.is_drawing_bow:
+                self.cancel_bow_draw()
             # Continuous KR drain interval scaled inversely with difficulty damage multiplier
             # (HELL: 0.024s = 1.0x DPS, HARD: 0.030s = 0.8x DPS, NORMAL: 0.040s = 0.6x DPS)
             from difficulty import get_difficulty_config
@@ -943,6 +1092,9 @@ class Player(pygame.sprite.Sprite):
             # Direct hit interrupts flask drinking lock (consumed flask is NOT refunded)
             self.is_drinking = False
             self.drink_timer = 0.0
+        if self.is_drawing_bow:
+            # Direct hit safely cancels bow draw without firing
+            self.cancel_bow_draw()
 
         if not self.god_mode:
             self.player_hp = max(0, self.player_hp - int(round(hitbox.damage)))
@@ -1144,6 +1296,38 @@ class Player(pygame.sprite.Sprite):
             self.acid_flash_timer = max(0.0, self.acid_flash_timer - raw_dt)
         if self.drink_aura_timer > 0.0:
             self.drink_aura_timer = max(0.0, self.drink_aura_timer - raw_dt)
+        if self.bow_cooldown > 0.0:
+            self.bow_cooldown = max(0.0, self.bow_cooldown - raw_dt)
+        if self.bow_release_timer > 0.0:
+            self.bow_release_timer = max(0.0, self.bow_release_timer - raw_dt)
+        if self.bow_full_flash_timer > 0.0:
+            self.bow_full_flash_timer = max(0.0, self.bow_full_flash_timer - raw_dt)
+
+        # Q2 Auto-Regenerating 4-Arrow Quiver (1.10s base per arrow; TRUE SOUL reduces by 30%)
+        from bow_system import BOW_FULL_CHARGE_TIME, BOW_DRAW_MOVE_MULT, QUIVER_REGEN_INTERVAL
+        from charms import get_quiver_regen_mult
+
+        regen_interval = max(0.25, QUIVER_REGEN_INTERVAL * get_quiver_regen_mult(self))
+        if self.arrows < self.max_arrows:
+            self.arrow_regen_timer += raw_dt
+            while self.arrow_regen_timer >= regen_interval and self.arrows < self.max_arrows:
+                self.arrow_regen_timer -= regen_interval
+                self.arrows += 1
+            if self.arrows >= self.max_arrows:
+                self.arrow_regen_timer = 0.0
+        else:
+            self.arrow_regen_timer = 0.0
+
+        # Bow charge progression while holding RMB (holds full charge indefinitely without misfire)
+        if self.is_drawing_bow:
+            self.bow_charge_timer = min(BOW_FULL_CHARGE_TIME, self.bow_charge_timer + raw_dt)
+            self.bow_charge_ratio = min(1.0, self.bow_charge_timer / max(0.05, BOW_FULL_CHARGE_TIME))
+            if self.bow_charge_ratio >= 1.0 - 1e-4 and not self.bow_full_notified:
+                self.bow_full_notified = True
+                self.bow_full_flash_timer = 0.22
+                from audio_manager import get_audio
+
+                get_audio().play_sfx("prompt_pop")
 
         # 1.5s 1.35x Parry Damage Buff countdown (ticks down after slow-motion ends)
         if self.parry_buff_timer > 0.0:
@@ -1161,6 +1345,7 @@ class Player(pygame.sprite.Sprite):
             self.knockback_vel_x = 0.0
             self.is_attacking = False
             self.is_blocking = False
+            self.cancel_bow_draw()
             self._clear_attack_hitbox()
             self.animator.play("idle")
             self.image = self.animator.update_get_image(
@@ -1173,11 +1358,10 @@ class Player(pygame.sprite.Sprite):
             self.sync_boxes()
             return
 
-        # 2. Continuous input checks (Unified: Right Click only for Block/Parry!)
-        # Allow quick Right-Click tap to finish its full PARRY_WINDOW before auto-releasing block!
+        # 2. Continuous input checks (K1: Guard/Parry bound to [F]; Right Click is pure Bow!)
+        # Allow quick [F] tap to finish its full PARRY_WINDOW before auto-releasing block!
         keys = pygame.key.get_pressed()
-        mouse_buttons = pygame.mouse.get_pressed()
-        holding_block = bool(mouse_buttons[2])
+        holding_block = bool(keys[pygame.K_f])
         if not holding_block and self.is_blocking and self.parry_timer <= 0.0:
             self.stop_block()
 
@@ -1223,7 +1407,8 @@ class Player(pygame.sprite.Sprite):
         # 3. Horizontal movement, Q-Key Dash & gravity
         is_moving = False
         acid_mult = 0.82 if (self.in_acid and not self.is_flying) else 1.0
-        move_speed = self.player_speed * (0.45 if self.is_blocking else 1.0) * acid_mult
+        stance_mult = 0.45 if self.is_blocking else (BOW_DRAW_MOVE_MULT if (self.is_drawing_bow and self.on_ground) else 1.0)
+        move_speed = self.player_speed * stance_mult * acid_mult
         move_dir_x = 0.0
 
         if self.is_drinking:
@@ -1235,7 +1420,12 @@ class Player(pygame.sprite.Sprite):
             # Mid-drink heal trigger (at ~0.36s into the 0.88s standing drink lock)
             if not self.drink_healed and self.drink_timer <= (self.drink_duration - 0.36):
                 self.drink_healed = True
-                heal_ratio = max(0.01, float(getattr(self, "flask_heal_ratio", 0.20)))
+                from charms import get_flask_heal_bonus
+
+                heal_ratio = max(
+                    0.01,
+                    min(0.95, float(getattr(self, "flask_heal_ratio", 0.20)) + get_flask_heal_bonus(self)),
+                )
                 heal_amount = max(1, int(self.max_hp * heal_ratio))
                 self.player_hp = min(self.max_hp, self.player_hp + heal_amount)
                 self.drink_aura_timer = 0.70
@@ -1273,13 +1463,13 @@ class Player(pygame.sprite.Sprite):
             if keys[pygame.K_a] or keys[pygame.K_LEFT]:
                 move_dir_x -= 1.0
                 is_moving = True
-                if not self.is_attacking:
+                if not self.is_attacking and not self.is_drawing_bow:
                     self.flip = True
 
             if keys[pygame.K_d] or keys[pygame.K_RIGHT]:
                 move_dir_x += 1.0
                 is_moving = True
-                if not self.is_attacking:
+                if not self.is_attacking and not self.is_drawing_bow:
                     self.flip = False
 
             self.holding_move_key = is_moving

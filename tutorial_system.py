@@ -210,7 +210,7 @@ class ParryTurret(pygame.sprite.Sprite):
             return
         if self.shield_active:
             if self.target:
-                self.target.status_text = "SHIELDED! PARRY THE BOLT [Right Click]"
+                self.target.status_text = "SHIELDED! PARRY THE BOLT [F]"
                 self.target.status_timer = 0.9
             return
         self.boss_health = max(0, self.boss_health - damage)
@@ -290,7 +290,7 @@ class ParryTurret(pygame.sprite.Sprite):
             pygame.draw.circle(
                 screen, (80, 240, 255), (sx - 28, int(self.pos_y - 44 - camera_y)), r, 2
             )
-            warn = font.render("INCOMING! [Right Click] TO PARRY", False, (80, 245, 255))
+            warn = font.render("INCOMING! [F] TO PARRY", False, (80, 245, 255))
             screen.blit(warn, warn.get_rect(center=(sx, sy - 16)))
         else:
             lbl = font.render(
@@ -685,7 +685,7 @@ class GuidedTutorialManager:
         if player_x < 2860:
             return (
                 "ZONE 5 / 7 : GUARD & PERFECT PARRY",
-                "[Hold Right Click] Guard  |  Tap [Right Click] Before Hit: PERFECT PARRY!",
+                "[Hold F] Guard  |  Tap [F] Before Hit: PERFECT PARRY!",
                 f"Land {self.turret.parries_required} Perfect Parries to charge & unlock Gate 3.",
                 self.gate3_open,
             )
@@ -716,10 +716,10 @@ class GuidedTutorialManager:
             (120, 640, "[A / D] Move | [SPACE] Jump"),
             (430, 512, "[S + SPACE] Drop Down"),
             (715, 640, "[Q] Dash (Invincible)"),
-            (1350, 640, "[Left Click] Slash Attack"),
+            (1350, 640, "[Left Click] Slash  |  [Hold Right Click] Bow"),
             (1640, 640, "In Air: [S + Left Click] Downward Pogo"),
-            (2250, 544, "[Hold Right Click] Guard"),
-            (2485, 544, "Tap Before Hit: Perfect Parry"),
+            (2250, 544, "[Hold F] Guard"),
+            (2485, 544, "Tap [F] Before Hit: Perfect Parry"),
             (3355, 544, "[R] Drink Flask (Heal 20% HP, Cannot Move)"),
             (3590, 544, "COMBAT TRIAL: Defeat 2 Slimers!"),
             (4360, 544, "[E] Save, Full Heal & Refill Flasks"),

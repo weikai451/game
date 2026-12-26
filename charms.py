@@ -73,9 +73,23 @@ CHARM_DEFS = {
             "exultation_damage_mult": 1.20,
         },
     },
+    "true_soul": {
+        "id": "true_soul",
+        "name": "TRUE SOUL",
+        "boss_source": "SANS (SPARED)",
+        "unlock_hint": "SPARE SLIMES & SPEAK TO SANS",
+        "effect_desc": "PARRY +0.05S  |  HEAL +10%  |  QUIVER -30%",
+        "accent_color": (255, 230, 109),
+        "icon_key": "true_soul",
+        "params": {
+            "parry_window_bonus": 0.05,
+            "flask_heal_bonus": 0.10,
+            "quiver_regen_mult": 0.70,
+        },
+    },
 }
 
-CHARM_ORDER = ["blue_soul", "yamato_shard", "torch", "lords_exultation"]
+CHARM_ORDER = ["blue_soul", "true_soul", "yamato_shard", "torch", "lords_exultation"]
 
 BOSS_CHARM_REWARDS = {
     "sans": "blue_soul",
@@ -159,6 +173,33 @@ def get_yamato_params(player):
     return CHARM_DEFS["yamato_shard"]["params"]
 
 
+def get_parry_window_bonus(player):
+    bonus = 0.0
+    for cid in getattr(player, "equipped_charms", ()):
+        cdef = CHARM_DEFS.get(cid)
+        if cdef:
+            bonus += float(cdef.get("params", {}).get("parry_window_bonus", 0.0))
+    return bonus
+
+
+def get_flask_heal_bonus(player):
+    bonus = 0.0
+    for cid in getattr(player, "equipped_charms", ()):
+        cdef = CHARM_DEFS.get(cid)
+        if cdef:
+            bonus += float(cdef.get("params", {}).get("flask_heal_bonus", 0.0))
+    return bonus
+
+
+def get_quiver_regen_mult(player):
+    mult = 1.0
+    for cid in getattr(player, "equipped_charms", ()):
+        cdef = CHARM_DEFS.get(cid)
+        if cdef:
+            mult *= float(cdef.get("params", {}).get("quiver_regen_mult", 1.0))
+    return max(0.35, mult)
+
+
 # ----------------------------------------------------------------------
 # Crisp Procedural Pixel Charm Icons (Zero external asset dependency)
 # ----------------------------------------------------------------------
@@ -203,6 +244,33 @@ def draw_charm_icon(surface, charm_id, rect, locked=False, elapsed=0.0):
                 pygame.draw.rect(surface, col, (ox + rx * s, oy + ry * s, s, s))
         # Dark outline corners
         pygame.draw.circle(surface, (255, 255, 255), (cx - s * 2, cy - s * 2), max(1, s // 2))
+        return
+
+    if charm_id == "true_soul":
+        # Radiant Gold-White Determination Heart with 4-point prismatic halo sparkles
+        heart_rows = [
+            "01100110",
+            "11211111",
+            "12221111",
+            "11111111",
+            "01111110",
+            "00111100",
+            "00011000",
+        ]
+        ox = cx - (len(heart_rows[0]) * s) // 2
+        oy = cy - (len(heart_rows) * s) // 2
+        gold = (255, int(226 * pulse), int(102 * pulse))
+        white = (255, 252, 232)
+        for ry, row in enumerate(heart_rows):
+            for rx, ch in enumerate(row):
+                if ch == "0":
+                    continue
+                col = white if ch == "2" else gold
+                pygame.draw.rect(surface, col, (ox + rx * s, oy + ry * s, s, s))
+        # 4 outer cross-star halo pixels echoing INDIE CROSS determination aura
+        halo_col = (180, 245, 255) if int(elapsed * 3.0) % 2 == 0 else white
+        for dx, dy in ((0, -s * 5), (0, s * 5), (-s * 5, 0), (s * 5, 0)):
+            pygame.draw.rect(surface, halo_col, (cx + dx - s // 2, cy + dy - s // 2, max(2, s), max(2, s)))
         return
 
     if charm_id == "yamato_shard":
